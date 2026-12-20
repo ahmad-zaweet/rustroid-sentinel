@@ -150,7 +150,7 @@ pub(crate) static CACHE_REQUESTS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
 
 /// Records one cache lookup outcome for `name` (`hit` or `miss`), to both
 /// the local Prometheus registry (`/metrics` scrape) and, via
-/// [`crate::metrics::middleware::record_cache_result_otlp`], the OTLP push
+/// `crate::metrics::middleware::record_cache_result_otlp`, the OTLP push
 /// path Grafana Cloud actually receives.
 pub fn record_cache_result(name: &str, hit: bool) {
     CACHE_REQUESTS_TOTAL
@@ -171,7 +171,7 @@ fn hit_rate_percent(hits: f64, misses: f64) -> f64 {
 }
 
 /// Aggregate in-memory dashboard cache hit rate across every cache, as a
-/// percentage. Reads straight from the local [`REGISTRY`] rather than
+/// percentage. Reads straight from the local `REGISTRY` rather than
 /// through an HTTP scrape, since it always runs in the same process as the
 /// counters it's reading.
 pub fn cache_hit_rate_percent() -> f64 {

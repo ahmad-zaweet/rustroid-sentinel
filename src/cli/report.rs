@@ -1,7 +1,7 @@
 //! The `report` CLI subcommand.
 //!
 //! Aggregates the trailing 7 days of approaches and sends a weekly summary
-//! embed to the configured Discord webhook. Normally invoked as the last
+//! Components V2 message to the configured Discord webhook. Normally invoked as the last
 //! stage of `pipeline` (Sundays only); `--force` sends regardless of day.
 
 use anyhow::Result;

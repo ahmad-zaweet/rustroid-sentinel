@@ -1,0 +1,22 @@
+enrichment_sweep:
+  stage: run-enrichment-sweep
+  image:
+    name: $CI_REGISTRY_IMAGE:latest
+    entrypoint: [""]
+
+  # The pipeline job only enriches asteroids inserted in its own run. This
+  # sweep re-checks stale rows (jpl_sentry.stale_days / jpl_sbdb.stale_days),
+  # asteroids that became Sentry-flagged after insert, and lookups that
+  # failed earlier. It never sends alerts.
+  script:
+    - echo "Starting enrichment sweep..."
+    # Run both commands even if the first fails, then fail the job if either did.
+    - status=0
+    - rustroid-sentinel sentry || status=1
+    - rustroid-sentinel orbits || status=1
+    - exit $status
+
+  resource_group: enrichment-sweep
+
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $PIPELINE_SCHEDULE_TYPE == "enrichment-sweep"

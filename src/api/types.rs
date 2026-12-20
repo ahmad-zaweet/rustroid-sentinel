@@ -402,6 +402,18 @@ pub struct CatalogQuery {
     pub min_palermo_scale: Option<f64>,
 }
 
+/// Query parameters read by the catalog page (`GET /dashboard/catalog`).
+///
+/// Dates stay as text here so a malformed value is ignored. A mistyped link
+/// then still opens the unfiltered page instead of returning an error.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct CatalogPageQuery {
+    /// Earliest close-approach date to preselect, as `YYYY-MM-DD`.
+    pub start_date: Option<String>,
+    /// Latest close-approach date to preselect, as `YYYY-MM-DD`.
+    pub end_date: Option<String>,
+}
+
 /// Deserializes an empty query-string value (`key=`) as `None` instead of a
 /// parse error. HTML form inputs (dates, numbers) submit `""` when left
 /// blank, and `hx-params` has no built-in way to strip those before they

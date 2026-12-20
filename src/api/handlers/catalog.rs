@@ -9,13 +9,14 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
+use chrono::NaiveDate;
 use tracing::error;
 
 use crate::api::cursor::{CatalogCursor, CursorValue};
 use crate::api::templates::{CatalogDetailTemplate, CatalogRowsTemplate, CatalogTemplate};
 use crate::api::types::{
-    ApiResponse, AsteroidCatalogRecord, AsteroidDetailRecord, CatalogQuery, CatalogSortKey,
-    CursorPage, SortDir,
+    ApiResponse, AsteroidCatalogRecord, AsteroidDetailRecord, CatalogPageQuery, CatalogQuery,
+    CatalogSortKey, CursorPage, SortDir,
 };
 use crate::database::catalog::CatalogListParams;
 use crate::server::AppState;
@@ -348,9 +349,22 @@ pub async fn render_catalog_detail_page(
 
 /// GET /dashboard/catalog
 ///
-/// SSR catalog page, pre-populated with the first page of rows.
-pub async fn render_catalog_page(State(state): State<AppState>) -> impl IntoResponse {
-    let query = CatalogQuery::default();
+/// SSR catalog page, pre-populated with the first page of rows. The optional
+/// `start_date` and `end_date` query parameters preselect the date filter, so
+/// a link from the weekly report opens the week it describes.
+pub async fn render_catalog_page(
+    State(state): State<AppState>,
+    Query(page_query): Query<CatalogPageQuery>,
+) -> impl IntoResponse {
+    let query = CatalogQuery {
+        start_date: page_query
+            .start_date
+            .and_then(|value| value.parse::<NaiveDate>().ok()),
+        end_date: page_query
+            .end_date
+            .and_then(|value| value.parse::<NaiveDate>().ok()),
+        ..CatalogQuery::default()
+    };
 
     let (rows, has_more) = match state
         .dashboard_cache
@@ -401,6 +415,14 @@ pub async fn render_catalog_page(State(state): State<AppState>) -> impl IntoResp
     });
 
     CatalogTemplate {
+        start_date_value: query
+            .start_date
+            .map(|date| date.to_string())
+            .unwrap_or_default(),
+        end_date_value: query
+            .end_date
+            .map(|date| date.to_string())
+            .unwrap_or_default(),
         rows_html,
         next_cursor,
         next_history: links.next_history,

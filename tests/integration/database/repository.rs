@@ -4,7 +4,7 @@ use crate::common::database::TestDatabase;
 use anyhow::Result;
 use futures_util::StreamExt;
 use rustroid_sentinel::database::dashboard::DashboardRepository;
-use rustroid_sentinel::database::repository::AsteroidRepository;
+use rustroid_sentinel::database::repository::{AsteroidRepository, SentryScaleUpdate};
 use rustroid_sentinel::nasa::jpl_sbdb::responses::SbdbOrbitSummary;
 
 /// Inserts a minimal asteroid row and returns its id.
@@ -219,8 +219,18 @@ async fn test_update_sentry_scales_writes_values_and_stamps_checked_at() -> Resu
     let updated = AsteroidRepository::update_sentry_scales(
         db.pool(),
         &[
-            (matched_id, Some(2i16), Some(-3.5f64)),
-            (clear_id, None, None),
+            SentryScaleUpdate {
+                asteroid_id: matched_id,
+                torino_scale: Some(2i16),
+                palermo_scale: Some(-3.5f64),
+                impact_probability: Some(1.6e-5f64),
+            },
+            SentryScaleUpdate {
+                asteroid_id: clear_id,
+                torino_scale: None,
+                palermo_scale: None,
+                impact_probability: None,
+            },
         ],
     )
     .await?;
@@ -230,30 +240,36 @@ async fn test_update_sentry_scales_writes_values_and_stamps_checked_at() -> Resu
     let row: (
         Option<i16>,
         Option<f64>,
+        Option<f64>,
         Option<chrono::DateTime<chrono::Utc>>,
     ) = sqlx::query_as(
-        "SELECT torino_scale, palermo_scale, sentry_checked_at FROM asteroids WHERE id = $1",
+        "SELECT torino_scale, palermo_scale, impact_probability, sentry_checked_at
+         FROM asteroids WHERE id = $1",
     )
     .bind(matched_id)
     .fetch_one(db.pool())
     .await?;
     assert_eq!(row.0, Some(2));
     assert_eq!(row.1, Some(-3.5));
-    assert!(row.2.is_some());
+    assert_eq!(row.2, Some(1.6e-5));
+    assert!(row.3.is_some());
 
     let clear_row: (
         Option<i16>,
         Option<f64>,
+        Option<f64>,
         Option<chrono::DateTime<chrono::Utc>>,
     ) = sqlx::query_as(
-        "SELECT torino_scale, palermo_scale, sentry_checked_at FROM asteroids WHERE id = $1",
+        "SELECT torino_scale, palermo_scale, impact_probability, sentry_checked_at
+         FROM asteroids WHERE id = $1",
     )
     .bind(clear_id)
     .fetch_one(db.pool())
     .await?;
     assert_eq!(clear_row.0, None);
     assert_eq!(clear_row.1, None);
-    assert!(clear_row.2.is_some());
+    assert_eq!(clear_row.2, None);
+    assert!(clear_row.3.is_some());
 
     Ok(())
 }

@@ -50,6 +50,22 @@ impl std::fmt::Display for UpsertStats {
     }
 }
 
+/// One asteroid's JPL Sentry result, ready to write back to `asteroids`.
+///
+/// All three values are `None` for an asteroid that is not (or no longer) a
+/// current Sentry virtual impactor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SentryScaleUpdate {
+    /// Id of the asteroid row to update.
+    pub asteroid_id: Uuid,
+    /// Maximum Torino Scale across all potential impacts (0-10).
+    pub torino_scale: Option<i16>,
+    /// Cumulative Palermo Scale across all potential impacts.
+    pub palermo_scale: Option<f64>,
+    /// Cumulative impact probability.
+    pub impact_probability: Option<f64>,
+}
+
 /// Repository for persisting asteroid and approach data to PostgreSQL.
 ///
 /// All operations use `INSERT ... ON CONFLICT` to ensure idempotent behavior.
@@ -561,24 +577,30 @@ impl AsteroidRepository {
         .await
     }
 
-    /// Bulk-updates `torino_scale`, `palermo_scale`, and `sentry_checked_at`
-    /// for a batch of asteroids, without touching any other column. `None`
-    /// scale values are written as `NULL` (the object isn't a current
+    /// Bulk-updates `torino_scale`, `palermo_scale`, `impact_probability`, and
+    /// `sentry_checked_at` for a batch of asteroids, without touching any other
+    /// column. `None` values are written as `NULL` (the object isn't a current
     /// Sentry virtual impactor); `sentry_checked_at` is always stamped so a
     /// permanently-clear asteroid isn't re-queried on every run.
     ///
     /// Returns the number of rows updated.
     pub async fn update_sentry_scales(
         pool: &PgPool,
-        updates: &[(Uuid, Option<i16>, Option<f64>)],
+        updates: &[SentryScaleUpdate],
     ) -> Result<u64, sqlx::Error> {
         if updates.is_empty() {
             return Ok(0);
         }
 
-        let ids: Vec<Uuid> = updates.iter().map(|(id, _, _)| *id).collect();
-        let torino_scales: Vec<Option<i16>> = updates.iter().map(|(_, t, _)| *t).collect();
-        let palermo_scales: Vec<Option<f64>> = updates.iter().map(|(_, _, p)| *p).collect();
+        let asteroid_ids: Vec<Uuid> = updates.iter().map(|update| update.asteroid_id).collect();
+        let torino_scales: Vec<Option<i16>> =
+            updates.iter().map(|update| update.torino_scale).collect();
+        let palermo_scales: Vec<Option<f64>> =
+            updates.iter().map(|update| update.palermo_scale).collect();
+        let impact_probabilities: Vec<Option<f64>> = updates
+            .iter()
+            .map(|update| update.impact_probability)
+            .collect();
         let checked_at = Utc::now();
 
         let result = sqlx::query(
@@ -586,17 +608,19 @@ impl AsteroidRepository {
             UPDATE asteroids AS a
             SET torino_scale = src.torino_scale,
                 palermo_scale = src.palermo_scale,
-                sentry_checked_at = $4
+                impact_probability = src.impact_probability,
+                sentry_checked_at = $5
             FROM (
-                SELECT * FROM UNNEST($1::uuid[], $2::int2[], $3::float8[])
-                    AS t(id, torino_scale, palermo_scale)
+                SELECT * FROM UNNEST($1::uuid[], $2::int2[], $3::float8[], $4::float8[])
+                    AS t(id, torino_scale, palermo_scale, impact_probability)
             ) AS src
             WHERE a.id = src.id
             "#,
         )
-        .bind(&ids)
+        .bind(&asteroid_ids)
         .bind(&torino_scales)
         .bind(&palermo_scales)
+        .bind(&impact_probabilities)
         .bind(checked_at)
         .execute(pool)
         .await?;
@@ -607,7 +631,7 @@ impl AsteroidRepository {
     /// Counts asteroids the `orbits` CLI command should (re-)fetch orbital
     /// elements for, without materializing the rows — used only to report
     /// "checked N of TOTAL" progress against
-    /// [`stream_asteroids_needing_orbit_check`]'s streamed results.
+    /// [`Self::stream_asteroids_needing_orbit_check`]'s streamed results.
     ///
     /// Same eligibility rule as the stream: no `asteroid_orbits` row yet, or
     /// `orbit_checked_at` older than `stale_before`.

@@ -1,6 +1,6 @@
 {
   "name": "rustroid-sentinel",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "private": true,
   "description": "Rustroid Sentinel Frontend Assets Build Pipeline",
   "scripts": {
@@ -8,10 +8,13 @@
     "watch:css": "tailwindcss -i ./static/css/input.css -o ./static/css/dist.css --watch"
   },
   "devDependencies": {
-    "@tailwindcss/cli": "^4.0.0",
-    "tailwindcss": "4.3.3"
+    "@tailwindcss/cli": "^4.3.5",
+    "tailwindcss": "4.3.5"
   },
   "dependencies": {
-    "basecoat-css": "^1.0.2"
+    "basecoat-css": "^1.4.9"
+  },
+  "allowScripts": {
+    "@parcel/watcher@2.6.0": true
   }
 }

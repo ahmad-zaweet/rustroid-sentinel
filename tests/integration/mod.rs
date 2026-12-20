@@ -22,5 +22,6 @@
 //! Each test uses its own PostgreSQL container via testcontainers,
 //! ensuring complete isolation between tests.
 
+mod alerting;
 mod api;
 mod database;

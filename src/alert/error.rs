@@ -17,6 +17,16 @@ pub enum AlertError {
     #[error("Discord webhook URL is not configured")]
     DiscordWebhookNotConfigured,
 
+    /// Discord answered with a client error, so resending the same message
+    /// would fail the same way.
+    #[error("Discord rejected the alert (HTTP {status}): {body}")]
+    DiscordRejected {
+        /// HTTP status code returned by Discord.
+        status: u16,
+        /// Start of the response body, for diagnosis.
+        body: String,
+    },
+
     /// Failed to serialize alert payload.
     #[error("failed to serialize alert payload: {0}")]
     PayloadSerialization(#[from] serde_json::Error),

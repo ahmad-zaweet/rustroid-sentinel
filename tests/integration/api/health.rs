@@ -52,9 +52,9 @@ async fn test_health_endpoint_returns_200() -> Result<()> {
     let body_bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
     let body: serde_json::Value = serde_json::from_slice(&body_bytes)?;
 
-    assert_eq!(body["status"], "ok");
-    assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["database"], "up");
+    assert_eq!(body["data"]["status"], "healthy");
+    assert_eq!(body["data"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(body["data"]["database_connected"], true);
 
     Ok(())
 }

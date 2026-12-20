@@ -6,12 +6,31 @@
 use anyhow::{Context, Result};
 use bollard::{
     Docker,
-    container::{Config, CreateContainerOptions, StartContainerOptions},
-    models::HostConfig,
+    models::{ContainerCreateBody, HostConfig},
+    query_parameters::{
+        CreateContainerOptionsBuilder, RemoveContainerOptionsBuilder, StartContainerOptions,
+    },
 };
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::collections::HashMap;
 use std::time::Duration;
+
+/// How long to wait for a fresh Postgres container to accept connections.
+const POSTGRES_READY_TIMEOUT: Duration = Duration::from_secs(120);
+/// Per-attempt connection timeout while waiting for Postgres.
+const POSTGRES_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Pause between connection attempts while waiting for Postgres.
+const POSTGRES_RETRY_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Force-removes a container and its volumes, ignoring errors so cleanup never
+/// masks the test's own failure.
+async fn remove_container_forcefully(docker: &Docker, container_id: &str) {
+    let options = RemoveContainerOptionsBuilder::new()
+        .force(true)
+        .v(true)
+        .build();
+    let _ = docker.remove_container(container_id, Some(options)).await;
+}
 
 /// Test database wrapper that manages lifecycle.
 pub struct TestDatabase {
@@ -38,11 +57,10 @@ impl TestDatabase {
             .into_iter()
             .map(|(k, v)| format!("{}={}", k, v))
             .collect();
-        let env_refs: Vec<&str> = env_pairs.iter().map(String::as_str).collect();
 
-        let config = Config {
-            image: Some("postgres:17-alpine"),
-            env: Some(env_refs),
+        let config = ContainerCreateBody {
+            image: Some("pgvector/pgvector:pg17".to_string()),
+            env: Some(env_pairs),
             host_config: Some(HostConfig {
                 publish_all_ports: Some(true),
                 ..Default::default()
@@ -52,25 +70,46 @@ impl TestDatabase {
 
         let container = docker
             .create_container(
-                Some(CreateContainerOptions {
-                    name: &container_name,
-                    platform: None,
-                }),
+                Some(
+                    CreateContainerOptionsBuilder::new()
+                        .name(&container_name)
+                        .build(),
+                ),
                 config,
             )
             .await?;
 
         // Start container
+        // `Drop` only runs for a built `TestDatabase`, so a failure between
+        // here and the `Ok` below must remove the container itself.
+        match Self::start_container_and_connect_pool(&docker, &container.id).await {
+            Ok(pool) => Ok(Self {
+                container_id: container.id,
+                docker,
+                pool,
+            }),
+            Err(error) => {
+                remove_container_forcefully(&docker, &container.id).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Starts the container and returns a pool once Postgres accepts connections.
+    async fn start_container_and_connect_pool(
+        docker: &Docker,
+        container_id: &str,
+    ) -> Result<PgPool> {
         docker
-            .start_container(&container.id, None::<StartContainerOptions<String>>)
+            .start_container(container_id, None::<StartContainerOptions>)
             .await?;
 
         // Ports are published as soon as the container starts; no need to
         // wait for that.
-        let container_info = docker.inspect_container(&container.id, None).await?;
+        let container_info = docker.inspect_container(container_id, None).await?;
         let host_port = container_info
             .network_settings
-            .and_then(|ns| ns.ports)
+            .and_then(|network_settings| network_settings.ports)
             .and_then(|ports| ports.get("5432/tcp").cloned())
             .flatten()
             .and_then(|bindings| bindings.into_iter().next())
@@ -84,37 +123,27 @@ impl TestDatabase {
 
         // Postgres restarts once internally after `initdb` on first boot, so
         // the port can accept (and then drop) connections before it's truly
-        // ready. Retry rather than guessing a fixed sleep duration.
-        let pool = {
-            let mut last_err = None;
-            let mut pool = None;
-            for _ in 0..30 {
-                match PgPoolOptions::new()
-                    .max_connections(5)
-                    .acquire_timeout(Duration::from_secs(5))
-                    .connect(&connection_string)
-                    .await
-                {
-                    Ok(p) => {
-                        pool = Some(p);
-                        break;
-                    }
-                    Err(e) => {
-                        last_err = Some(e);
-                        tokio::time::sleep(Duration::from_millis(500)).await;
-                    }
+        // ready. Many tests start containers in parallel, which slows that
+        // boot, so wait against a deadline instead of a fixed attempt count.
+        let deadline = tokio::time::Instant::now() + POSTGRES_READY_TIMEOUT;
+        loop {
+            match PgPoolOptions::new()
+                .max_connections(5)
+                .acquire_timeout(POSTGRES_ACQUIRE_TIMEOUT)
+                .connect(&connection_string)
+                .await
+            {
+                Ok(pool) => return Ok(pool),
+                Err(error) if tokio::time::Instant::now() >= deadline => {
+                    return Err(anyhow::anyhow!(
+                        "Postgres container never became ready within {:?}: {:?}",
+                        POSTGRES_READY_TIMEOUT,
+                        error
+                    ));
                 }
+                Err(_) => tokio::time::sleep(POSTGRES_RETRY_INTERVAL).await,
             }
-            pool.ok_or_else(|| {
-                anyhow::anyhow!("Postgres container never became ready: {:?}", last_err)
-            })?
-        };
-
-        Ok(Self {
-            container_id: container.id,
-            docker,
-            pool,
-        })
+        }
     }
 
     /// Returns the database connection pool.
@@ -132,6 +161,10 @@ impl TestDatabase {
         let migration_005 = include_str!("../../migrations/005_add_sentry_hazard_scales.sql");
         let migration_006 = include_str!("../../migrations/006_add_asteroid_orbits.sql");
         let migration_007 = include_str!("../../migrations/007_pg_trgm_name_index.sql");
+        let migration_008 = include_str!("../../migrations/008_add_asteroid_embeddings.sql");
+        let migration_009 = include_str!("../../migrations/009_add_sentry_impact_probability.sql");
+        let migration_010 =
+            include_str!("../../migrations/010_recompute_hazard_classification.sql");
 
         sqlx::raw_sql(migration_001).execute(&self.pool).await?;
         sqlx::raw_sql(migration_002).execute(&self.pool).await?;
@@ -140,6 +173,9 @@ impl TestDatabase {
         sqlx::raw_sql(migration_005).execute(&self.pool).await?;
         sqlx::raw_sql(migration_006).execute(&self.pool).await?;
         sqlx::raw_sql(migration_007).execute(&self.pool).await?;
+        sqlx::raw_sql(migration_008).execute(&self.pool).await?;
+        sqlx::raw_sql(migration_009).execute(&self.pool).await?;
+        sqlx::raw_sql(migration_010).execute(&self.pool).await?;
 
         Ok(())
     }
@@ -147,13 +183,21 @@ impl TestDatabase {
 
 impl Drop for TestDatabase {
     fn drop(&mut self) {
-        // Clean up container asynchronously
+        // A `tokio::spawn`ed cleanup is cancelled when the test's runtime shuts
+        // down, which leaks the container. Run it on its own thread and runtime
+        // and block until the container is gone.
         let docker = self.docker.clone();
         let container_id = self.container_id.clone();
 
-        tokio::spawn(async move {
-            let _ = docker.stop_container(&container_id, None).await;
-            let _ = docker.remove_container(&container_id, None).await;
-        });
+        let _ = std::thread::spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            rt.block_on(remove_container_forcefully(&docker, &container_id));
+        })
+        .join();
     }
 }

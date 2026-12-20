@@ -58,8 +58,8 @@ enum Commands {
     /// Aggregates the trailing week's approaches and sends a Discord report.
     #[cfg(feature = "alerting")]
     Report(ReportArgs),
-    /// Runs extract, transform, load, prune, vectorize, and (Sundays) report
-    /// in one process, so a compute-metered database wakes once per run.
+    /// Runs extract, transform, load, sentry, orbits, prune, vectorize, alert,
+    /// and (Sundays) report in one process, so a compute-metered database wakes once per run.
     #[cfg(feature = "alerting")]
     Pipeline(PipelineArgs),
     /// Starts the high-performance web server.

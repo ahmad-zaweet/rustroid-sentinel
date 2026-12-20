@@ -31,7 +31,7 @@ function initDateRangePickers(root) {
             dateFormat: "Y-m-d",
             minDate: "2000-01-01",
             maxDate: "2100-12-31",
-            defaultDate: start.value || undefined,
+            defaultDate: start.value && end.value ? [start.value, end.value] : start.value || undefined,
             plugins: [new rangePlugin({ input: end })],
             onClose: () => {
                 start.dispatchEvent(new Event("change", { bubbles: true }));

@@ -17,11 +17,11 @@ use axum::{Router, routing::get};
 ///
 /// | Method | Endpoint        | Handler      | Description                        |
 /// |--------|-----------------|--------------|------------------------------------|
-/// | GET    | `/health`       | [`handlers::health`]     | Service health check with DB status  |
-/// | GET    | `/stats`        | [`handlers::stats`]      | Dashboard statistics summary         |
-/// | GET    | `/velocity`     | [`handlers::velocity`]   | Velocity time-series with filtering  |
-/// | GET    | `/approaches`   | [`handlers::approaches`] | Paginated approach records           |
-/// | GET    | `/etl-runs`     | [`handlers::etl_runs`]   | Recent ETL job history               |
+/// | GET    | `/health`       | [`handlers::health`](fn@handlers::health)     | Service health check with DB status  |
+/// | GET    | `/stats`        | [`handlers::stats`](fn@handlers::stats)      | Dashboard statistics summary         |
+/// | GET    | `/velocity`     | [`handlers::velocity`](fn@handlers::velocity)   | Velocity time-series with filtering  |
+/// | GET    | `/approaches`   | [`handlers::approaches`](fn@handlers::approaches) | Paginated approach records           |
+/// | GET    | `/etl-runs`     | [`handlers::etl_runs`](fn@handlers::etl_runs)   | Recent ETL job history               |
 /// | GET    | `/events/hazards` | [`handlers::hazard_events_stream`] | SSE stream of new hazardous approaches |
 ///
 /// # Type Parameters

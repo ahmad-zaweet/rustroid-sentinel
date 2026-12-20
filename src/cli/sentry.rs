@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::api::client::SharedHttpClient;
 use crate::database::DatabasePool;
-use crate::database::repository::AsteroidRepository;
+use crate::database::repository::{AsteroidRepository, SentryScaleUpdate};
 use crate::nasa::error::NasaApiError;
 use crate::nasa::jpl_sentry::api::JplSentryApi;
 use crate::nasa::jpl_sentry::responses::SentrySummary;
@@ -149,7 +149,7 @@ fn apply_outcome(
     (id, neo_reference_id, result): LookupOutcome,
     matched: &mut u32,
     errored: &mut u32,
-    pending: &mut Vec<(Uuid, Option<i16>, Option<f64>)>,
+    pending: &mut Vec<SentryScaleUpdate>,
 ) {
     match result {
         Ok(Some(summary)) => {
@@ -158,12 +158,23 @@ fn apply_outcome(
                 neo_reference_id = %neo_reference_id,
                 torino_scale = ?summary.ts_max,
                 palermo_scale = ?summary.ps_cum,
+                impact_probability = ?summary.ip,
                 "Sentry match found, queuing scale update"
             );
-            pending.push((id, summary.ts_max, summary.ps_cum));
+            pending.push(SentryScaleUpdate {
+                asteroid_id: id,
+                torino_scale: summary.ts_max,
+                palermo_scale: summary.ps_cum,
+                impact_probability: summary.ip,
+            });
         }
         Ok(None) => {
-            pending.push((id, None, None));
+            pending.push(SentryScaleUpdate {
+                asteroid_id: id,
+                torino_scale: None,
+                palermo_scale: None,
+                impact_probability: None,
+            });
         }
         Err(e) => {
             *errored += 1;

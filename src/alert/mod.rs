@@ -6,9 +6,12 @@
 //!
 //! ## Submodules
 //!
-//! - [`discord`]: Discord webhook client for sending formatted alert embeds
+//! - [`approach_message`]: Builds the Discord message for one approach alert
+//! - [`components`]: Shared Discord Components V2 building blocks
+//! - [`discord`]: Discord webhook client for sending alerts and the weekly report
 //! - [`error`]: Error types for alert operations
 //! - [`service`]: Core alert service that queries the database and dispatches notifications
+//! - [`weekly_report_message`]: Builds the Discord message for the weekly report
 //!
 //! ## Alert Flow
 //!
@@ -34,6 +37,9 @@
 //! # }
 //! ```
 
+pub mod approach_message;
+pub mod components;
 pub mod discord;
 pub mod error;
 pub mod service;
+pub mod weekly_report_message;

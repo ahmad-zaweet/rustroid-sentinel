@@ -13,6 +13,7 @@ use tower::ServiceExt; // for `oneshot` and `ready`
 async fn test_stats_endpoint_returns_asteroid_counts() -> Result<()> {
     // Setup test database
     let db = TestDatabase::new().await?;
+    db.run_migrations().await?;
 
     // Seed test data
     sqlx::query("INSERT INTO asteroids (id, neo_reference_id, name, absolute_magnitude, estimated_diameter_min_km, estimated_diameter_max_km, is_potentially_hazardous, is_sentry_object, nasa_jpl_url, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW(), NOW())")
@@ -66,7 +67,7 @@ async fn test_stats_endpoint_returns_asteroid_counts() -> Result<()> {
     let body_bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
     let body: serde_json::Value = serde_json::from_slice(&body_bytes)?;
 
-    assert_eq!(body["total_asteroids"], 1);
+    assert_eq!(body["data"]["total_asteroids"], 1);
 
     Ok(())
 }
@@ -75,6 +76,7 @@ async fn test_stats_endpoint_returns_asteroid_counts() -> Result<()> {
 async fn test_stats_endpoint_empty_database() -> Result<()> {
     // Setup test database
     let db = TestDatabase::new().await?;
+    db.run_migrations().await?;
 
     let app_state = AppState::new(
         db.pool().clone(),
@@ -114,7 +116,7 @@ async fn test_stats_endpoint_empty_database() -> Result<()> {
     let body_bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
     let body: serde_json::Value = serde_json::from_slice(&body_bytes)?;
 
-    assert_eq!(body["total_asteroids"], 0);
+    assert_eq!(body["data"]["total_asteroids"], 0);
 
     Ok(())
 }

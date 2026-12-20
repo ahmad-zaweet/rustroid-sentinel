@@ -3,6 +3,44 @@
 use chrono::NaiveDate;
 use sqlx::PgPool;
 
+/// How many Critical and High approaches to fetch. One more than the report
+/// names, so it can tell that the list was cut.
+pub const SEVERE_APPROACH_QUERY_LIMIT: i64 = 4;
+
+/// Which notable approach to pick from the window.
+#[derive(Clone, Copy)]
+enum NotableOrdering {
+    Closest,
+    Fastest,
+    Largest,
+}
+
+/// Builds one complete query as a string literal, because sqlx accepts only
+/// static SQL. Only the `ORDER BY` differs between the three queries.
+macro_rules! notable_approach_statement {
+    ($order_by:literal) => {
+        concat!(
+            "SELECT ast.neo_reference_id, ast.name AS asteroid_name, a.close_approach_date, ",
+            "a.miss_distance_km, a.velocity_km_per_h, ast.estimated_diameter_avg_km ",
+            "FROM approaches a JOIN asteroids ast ON a.asteroid_id = ast.id ",
+            "WHERE a.close_approach_date BETWEEN $1 AND $2 ",
+            "ORDER BY ",
+            $order_by,
+            " LIMIT 1"
+        )
+    };
+}
+
+impl NotableOrdering {
+    fn statement(self) -> &'static str {
+        match self {
+            Self::Closest => notable_approach_statement!("a.miss_distance_km ASC"),
+            Self::Fastest => notable_approach_statement!("a.velocity_km_per_h DESC"),
+            Self::Largest => notable_approach_statement!("ast.estimated_diameter_avg_km DESC"),
+        }
+    }
+}
+
 /// Repository for the weekly report's read queries.
 pub struct ReportRepository;
 
@@ -10,6 +48,8 @@ pub struct ReportRepository;
 /// weekly report, alongside its asteroid's name.
 #[derive(Debug, sqlx::FromRow)]
 pub struct NotableApproach {
+    /// NASA NeoWs reference id of the asteroid, used to link to its catalog page.
+    pub neo_reference_id: String,
     /// Name of the asteroid that made this approach.
     pub asteroid_name: String,
     /// Date the approach occurred.
@@ -31,6 +71,10 @@ pub struct WeeklyReportSummary {
     pub end_date: NaiveDate,
     /// Total approaches recorded in the window.
     pub total_approaches: i64,
+    /// Total approaches in the period of equal length that ends the day
+    /// before `start_date`. Zero can mean "no data yet", so callers should not
+    /// read it as proof that nothing happened.
+    pub previous_period_total_approaches: i64,
     /// Count of `Critical`-classified approaches.
     pub critical_count: i64,
     /// Count of `High`-classified approaches.
@@ -39,6 +83,10 @@ pub struct WeeklyReportSummary {
     pub medium_count: i64,
     /// Count of `Low`-classified approaches.
     pub low_count: i64,
+    /// Critical and High approaches in the window, Critical first and then
+    /// closest first, at most [`SEVERE_APPROACH_QUERY_LIMIT`] of them. The
+    /// report names them only when all of them fit.
+    pub severe_approaches: Vec<NotableApproach>,
     /// Approach with the smallest `miss_distance_km` in the window.
     pub closest_approach: Option<NotableApproach>,
     /// Approach with the largest `velocity_km_per_h` in the window.
@@ -81,77 +129,88 @@ impl ReportRepository {
         .fetch_one(pool)
         .await?;
 
-        let closest_approach = sqlx::query_as::<_, NotableApproach>(
+        let period_length = end_date - start_date + chrono::Duration::days(1);
+        let previous_period_total_approaches: i64 = sqlx::query_scalar(
             r#"
-            SELECT
-                ast.name as asteroid_name,
-                a.close_approach_date,
-                a.miss_distance_km,
-                a.velocity_km_per_h,
-                ast.estimated_diameter_avg_km
-            FROM approaches a
-            JOIN asteroids ast ON a.asteroid_id = ast.id
-            WHERE a.close_approach_date BETWEEN $1 AND $2
-            ORDER BY a.miss_distance_km ASC
-            LIMIT 1
+            SELECT COUNT(*)
+            FROM approaches
+            WHERE close_approach_date BETWEEN $1 AND $2
             "#,
         )
-        .bind(start_date)
-        .bind(end_date)
-        .fetch_optional(pool)
+        .bind(start_date - period_length)
+        .bind(start_date - chrono::Duration::days(1))
+        .fetch_one(pool)
         .await?;
 
-        let fastest_approach = sqlx::query_as::<_, NotableApproach>(
-            r#"
-            SELECT
-                ast.name as asteroid_name,
-                a.close_approach_date,
-                a.miss_distance_km,
-                a.velocity_km_per_h,
-                ast.estimated_diameter_avg_km
-            FROM approaches a
-            JOIN asteroids ast ON a.asteroid_id = ast.id
-            WHERE a.close_approach_date BETWEEN $1 AND $2
-            ORDER BY a.velocity_km_per_h DESC
-            LIMIT 1
-            "#,
-        )
-        .bind(start_date)
-        .bind(end_date)
-        .fetch_optional(pool)
-        .await?;
-
-        let largest_asteroid = sqlx::query_as::<_, NotableApproach>(
-            r#"
-            SELECT
-                ast.name as asteroid_name,
-                a.close_approach_date,
-                a.miss_distance_km,
-                a.velocity_km_per_h,
-                ast.estimated_diameter_avg_km
-            FROM approaches a
-            JOIN asteroids ast ON a.asteroid_id = ast.id
-            WHERE a.close_approach_date BETWEEN $1 AND $2
-            ORDER BY ast.estimated_diameter_avg_km DESC
-            LIMIT 1
-            "#,
-        )
-        .bind(start_date)
-        .bind(end_date)
-        .fetch_optional(pool)
-        .await?;
+        let severe_approaches = Self::find_severe_approaches(pool, start_date, end_date).await?;
+        let closest_approach =
+            Self::find_notable_approach(pool, start_date, end_date, NotableOrdering::Closest)
+                .await?;
+        let fastest_approach =
+            Self::find_notable_approach(pool, start_date, end_date, NotableOrdering::Fastest)
+                .await?;
+        let largest_asteroid =
+            Self::find_notable_approach(pool, start_date, end_date, NotableOrdering::Largest)
+                .await?;
 
         Ok(WeeklyReportSummary {
             start_date,
             end_date,
             total_approaches,
+            previous_period_total_approaches,
             critical_count,
             high_count,
             medium_count,
             low_count,
+            severe_approaches,
             closest_approach,
             fastest_approach,
             largest_asteroid,
         })
+    }
+
+    /// Finds the Critical and High approaches in `[start_date, end_date]`.
+    async fn find_severe_approaches(
+        pool: &PgPool,
+        start_date: NaiveDate,
+        end_date: NaiveDate,
+    ) -> Result<Vec<NotableApproach>, sqlx::Error> {
+        sqlx::query_as::<_, NotableApproach>(
+            r#"
+            SELECT
+                ast.neo_reference_id,
+                ast.name AS asteroid_name,
+                a.close_approach_date,
+                a.miss_distance_km,
+                a.velocity_km_per_h,
+                ast.estimated_diameter_avg_km
+            FROM approaches a
+            JOIN asteroids ast ON a.asteroid_id = ast.id
+            WHERE a.close_approach_date BETWEEN $1 AND $2
+              AND a.hazard_classification IN ('Critical', 'High')
+            ORDER BY (a.hazard_classification = 'Critical') DESC, a.miss_distance_km ASC
+            LIMIT $3
+            "#,
+        )
+        .bind(start_date)
+        .bind(end_date)
+        .bind(SEVERE_APPROACH_QUERY_LIMIT)
+        .fetch_all(pool)
+        .await
+    }
+
+    /// Finds the single approach in `[start_date, end_date]` that comes first
+    /// in the given ordering.
+    async fn find_notable_approach(
+        pool: &PgPool,
+        start_date: NaiveDate,
+        end_date: NaiveDate,
+        ordering: NotableOrdering,
+    ) -> Result<Option<NotableApproach>, sqlx::Error> {
+        sqlx::query_as::<_, NotableApproach>(ordering.statement())
+            .bind(start_date)
+            .bind(end_date)
+            .fetch_optional(pool)
+            .await
     }
 }

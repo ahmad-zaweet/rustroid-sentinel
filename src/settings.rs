@@ -239,6 +239,18 @@ pub struct DiscordConfig {
     pub timeout_seconds: u32,
     /// The maximum number of retries for a failed notification request.
     pub max_retries: u32,
+    /// Public address of this service's dashboard. Alert buttons, name links
+    /// and the webhook avatar point here, so staging and local runs link to
+    /// themselves and not to production.
+    #[serde(default = "default_sentinel_base_url")]
+    pub sentinel_base_url: String,
+}
+
+/// Address of the production dashboard, used when no `sentinel_base_url` is set.
+pub const DEFAULT_SENTINEL_BASE_URL: &str = "https://rustroid-sentinel.onrender.com";
+
+fn default_sentinel_base_url() -> String {
+    DEFAULT_SENTINEL_BASE_URL.to_string()
 }
 
 impl std::fmt::Debug for DiscordConfig {
@@ -247,6 +259,7 @@ impl std::fmt::Debug for DiscordConfig {
             .field("webhook_url", &"[REDACTED]")
             .field("timeout_seconds", &self.timeout_seconds)
             .field("max_retries", &self.max_retries)
+            .field("sentinel_base_url", &self.sentinel_base_url)
             .finish()
     }
 }
@@ -593,6 +606,17 @@ mod tests {
     }
 
     #[test]
+    fn test_discord_config_defaults_sentinel_base_url_when_unset() {
+        let discord_config: DiscordConfig = serde_json::from_value(serde_json::json!({
+            "webhook_url": "",
+            "timeout_seconds": 10,
+            "max_retries": 2,
+        }))
+        .expect("a config without sentinel_base_url must still load");
+        assert_eq!(discord_config.sentinel_base_url, DEFAULT_SENTINEL_BASE_URL);
+    }
+
+    #[test]
     fn test_debug_implementations_redact_secrets() {
         let db = DatabaseConfig {
             url: "secret_url".to_string(),
@@ -621,6 +645,7 @@ mod tests {
             webhook_url: "secret_webhook".to_string(),
             timeout_seconds: 1,
             max_retries: 1,
+            sentinel_base_url: DEFAULT_SENTINEL_BASE_URL.to_string(),
         };
         let discord_debug = format!("{:?}", discord);
         assert!(discord_debug.contains("[REDACTED]"));

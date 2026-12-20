@@ -8,7 +8,11 @@ use axum::{
     http::{Request, StatusCode},
 };
 use chrono::NaiveDate;
-use rustroid_sentinel::{api::routes::api_router, server::AppState, settings::ServerConfig};
+use rustroid_sentinel::{
+    api::routes::{api_router, dashboard_router},
+    server::AppState,
+    settings::ServerConfig,
+};
 use tower::ServiceExt;
 
 fn test_app_state(db: &TestDatabase) -> AppState {
@@ -280,5 +284,75 @@ async fn test_similar_endpoint_404s_for_unvectorized_asteroid() -> Result<()> {
 
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
+    Ok(())
+}
+
+async fn fetch_catalog_page_body(db: &TestDatabase, uri: &str) -> Result<(StatusCode, String)> {
+    let app = dashboard_router().with_state(test_app_state(db));
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body_bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
+    Ok((status, String::from_utf8(body_bytes.to_vec())?))
+}
+
+/// The weekly report links to the catalog with a date range. The page must
+/// preselect it and list only the approaches inside it.
+#[tokio::test]
+async fn test_catalog_page_preselects_date_range_from_query() -> Result<()> {
+    let db = TestDatabase::new().await?;
+    db.run_migrations().await?;
+    let inside_range_id = seed_asteroid(&db, "50000001", "Inside Range").await?;
+    let outside_range_id = seed_asteroid(&db, "50000002", "Outside Range").await?;
+    seed_approach(
+        &db,
+        inside_range_id,
+        NaiveDate::from_ymd_opt(2026, 12, 15).unwrap(),
+    )
+    .await?;
+    seed_approach(
+        &db,
+        outside_range_id,
+        NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+    )
+    .await?;
+
+    let (status, body) =
+        fetch_catalog_page_body(&db, "/catalog?start_date=2026-12-14&end_date=2026-12-20").await?;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("value=\"2026-12-14\""));
+    assert!(body.contains("value=\"2026-12-20\""));
+    assert!(body.contains("Inside Range"));
+    assert!(!body.contains("Outside Range"));
+    Ok(())
+}
+
+/// A mistyped link must still open the page, unfiltered.
+#[tokio::test]
+async fn test_catalog_page_ignores_malformed_date_in_query() -> Result<()> {
+    let db = TestDatabase::new().await?;
+    db.run_migrations().await?;
+    let asteroid_id = seed_asteroid(&db, "50000003", "Any Asteroid").await?;
+    seed_approach(
+        &db,
+        asteroid_id,
+        NaiveDate::from_ymd_opt(2026, 12, 15).unwrap(),
+    )
+    .await?;
+
+    let (status, body) =
+        fetch_catalog_page_body(&db, "/catalog?start_date=not-a-date&end_date=").await?;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Any Asteroid"));
     Ok(())
 }

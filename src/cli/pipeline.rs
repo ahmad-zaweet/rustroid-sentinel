@@ -1,7 +1,7 @@
 //! The `pipeline` CLI subcommand.
 //!
 //! Runs the full scheduled job in one process: `extract -> transform -> load
-//! -> alert -> sentry-enrich -> orbit-enrich -> prune -> vectorize -> report
+//! -> sentry-enrich -> orbit-enrich -> prune -> vectorize -> alert -> report
 //! (Sundays only)`. On a database metered by compute-hour, waking it once for
 //! all nine stages costs roughly a ninth of waking it once per stage, so this
 //! is the entry point the scheduler should call instead of invoking the
@@ -12,6 +12,10 @@
 //! stays a separately-scheduled job) and are non-fatal: a JPL Sentry/SBDB
 //! outage is logged and skipped rather than aborting the pipeline, since
 //! neither is essential to the ETL run's core data being correct.
+//!
+//! The alert stage runs after enrichment on purpose. Each approach is alerted
+//! once, so an alert sent before the Torino/Palermo scales are stored would
+//! carry empty scale fields for good.
 
 use anyhow::{Context, Result};
 use chrono::{Datelike, Duration, NaiveDate, Utc, Weekday};
@@ -45,19 +49,19 @@ pub struct PipelineArgs {
     pub skip_report: bool,
 }
 
-/// Executes the full pipeline: extract, transform, load, alert,
-/// sentry-enrich, orbit-enrich, prune, vectorize, and (Sundays only) the
-/// weekly report.
+/// Executes the full pipeline: extract, transform, load, sentry-enrich,
+/// orbit-enrich, prune, vectorize, alert, and (Sundays only) the weekly
+/// report.
 ///
 /// Each stage runs to completion before the next starts. Extract, transform,
-/// load, alert, prune, vectorize, and report failures abort the pipeline
+/// load, prune, vectorize, alert, and report failures abort the pipeline
 /// rather than letting later stages run on incomplete data. The two
 /// enrichment stages are the exception: they're logged and skipped on
 /// failure so a JPL Sentry/SBDB outage never aborts the broader run.
 ///
 /// # Errors
 ///
-/// Returns an error if extract, transform, load, alert, prune, vectorize, or
+/// Returns an error if extract, transform, load, prune, vectorize, alert, or
 /// report fails.
 pub async fn execute(args: PipelineArgs, settings: RustroidSentinelConfig) -> Result<()> {
     let today = Utc::now().date_naive();
@@ -65,9 +69,9 @@ pub async fn execute(args: PipelineArgs, settings: RustroidSentinelConfig) -> Re
     stage_extract(&settings, today).await?;
     stage_transform().await?;
     let new_asteroid_ids = stage_load(&settings).await?;
-    stage_alert(&settings).await?;
     stage_enrichment(&settings, new_asteroid_ids).await;
     stage_prune_vectorize(&settings).await?;
+    stage_alert(&settings).await?;
     stage_report(&args, settings, today).await?;
 
     info!("Pipeline completed successfully");
@@ -118,17 +122,7 @@ async fn stage_load(settings: &RustroidSentinelConfig) -> Result<Vec<Uuid>> {
         .context("pipeline: load stage failed")
 }
 
-/// Stage 4/9. Scans for un-alerted hazardous approaches and sends Discord
-/// pings. Idempotent regardless of run frequency: it only alerts on
-/// approaches without a matching row in the `alerts` table.
-async fn stage_alert(settings: &RustroidSentinelConfig) -> Result<()> {
-    info!("Pipeline stage 4/9: alert");
-    alert::execute(alert::AlertArgs {}, settings.clone())
-        .await
-        .context("pipeline: alert stage failed")
-}
-
-/// Stages 5-6/9. JPL Sentry and SBDB enrichment for the newly-loaded
+/// Stages 4-5/9. JPL Sentry and SBDB enrichment for the newly-loaded
 /// asteroids. Both are non-fatal: an outage is logged and skipped rather
 /// than aborting the pipeline.
 async fn stage_enrichment(settings: &RustroidSentinelConfig, new_asteroid_ids: Vec<Uuid>) {
@@ -136,39 +130,51 @@ async fn stage_enrichment(settings: &RustroidSentinelConfig, new_asteroid_ids: V
     stage_orbit_enrichment(settings, new_asteroid_ids).await;
 }
 
-/// Stage 5/9. JPL Sentry enrichment; logged and skipped on failure.
+/// Stage 4/9. JPL Sentry enrichment; logged and skipped on failure.
 async fn stage_sentry_enrichment(settings: &RustroidSentinelConfig, new_asteroid_ids: Vec<Uuid>) {
     info!(
         count = new_asteroid_ids.len(),
-        "Pipeline stage 5/9: sentry-scale enrichment"
+        "Pipeline stage 4/9: sentry-scale enrichment"
     );
     if let Err(e) = sentry::execute_for_ids(settings.clone(), new_asteroid_ids).await {
         warn!(error = %e, "pipeline: sentry enrichment stage failed, continuing");
     }
 }
 
-/// Stage 6/9. JPL SBDB orbit enrichment; logged and skipped on failure.
+/// Stage 5/9. JPL SBDB orbit enrichment; logged and skipped on failure.
 async fn stage_orbit_enrichment(settings: &RustroidSentinelConfig, new_asteroid_ids: Vec<Uuid>) {
     info!(
         count = new_asteroid_ids.len(),
-        "Pipeline stage 6/9: orbit-elements enrichment"
+        "Pipeline stage 5/9: orbit-elements enrichment"
     );
     if let Err(e) = orbits::execute_for_ids(settings.clone(), new_asteroid_ids).await {
         warn!(error = %e, "pipeline: orbit enrichment stage failed, continuing");
     }
 }
 
-/// Stages 7-8/9. Retention pruning followed by a full embedding recompute.
+/// Stages 6-7/9. Retention pruning followed by a full embedding recompute.
 async fn stage_prune_vectorize(settings: &RustroidSentinelConfig) -> Result<()> {
-    info!("Pipeline stage 7/9: prune");
+    info!("Pipeline stage 6/9: prune");
     prune::execute(PruneArgs::default(), settings.clone())
         .await
         .context("pipeline: prune stage failed")?;
 
-    info!("Pipeline stage 8/9: vectorize");
+    info!("Pipeline stage 7/9: vectorize");
     vectorize::execute(VectorizeArgs::default(), settings.clone())
         .await
         .context("pipeline: vectorize stage failed")
+}
+
+/// Stage 8/9. Scans for un-alerted hazardous approaches and sends Discord
+/// pings. Runs after enrichment so each alert carries the stored Torino and
+/// Palermo scales; an approach is alerted once, so an earlier send could not
+/// be corrected later. Idempotent regardless of run frequency: it only alerts
+/// on approaches without a matching row in the `alerts` table.
+async fn stage_alert(settings: &RustroidSentinelConfig) -> Result<()> {
+    info!("Pipeline stage 8/9: alert");
+    alert::execute(alert::AlertArgs {}, settings.clone())
+        .await
+        .context("pipeline: alert stage failed")
 }
 
 /// Stage 9/9. Sends the weekly Discord report, unless skipped or it isn't

@@ -40,7 +40,7 @@ static CSS_VERSION: once_cell::sync::Lazy<String> = once_cell::sync::Lazy::new(|
 });
 
 /// Returns the cache-busting version string for `/css/dist.css`. See
-/// [`CSS_VERSION`].
+/// `CSS_VERSION`.
 pub fn css_version() -> &'static str {
     &CSS_VERSION
 }
@@ -268,6 +268,10 @@ pub struct CatalogTemplate {
     /// `asteroid_orbits`, sorted alphabetically — populates the
     /// spectral-class filter dropdown.
     pub spectral_classes: Vec<String>,
+    /// Preselected start of the date filter (`YYYY-MM-DD`), or `""`.
+    pub start_date_value: String,
+    /// Preselected end of the date filter (`YYYY-MM-DD`), or `""`.
+    pub end_date_value: String,
     /// App version, rendered in the footer.
     pub version: &'static str,
     /// Current year, rendered in the footer's copyright line.

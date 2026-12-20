@@ -69,6 +69,10 @@ stale_days = 90
 webhook_url = "..."
 timeout_seconds = 10
 max_retries = 2
+# Public address of this dashboard. Alert buttons, name links and the webhook
+# avatar point here. Set SERVICE__DISCORD__SENTINEL_BASE_URL for staging or
+# local runs, so their alerts do not link to production.
+sentinel_base_url = "https://rustroid-sentinel.onrender.com"
 
 [http]
 # The User-Agent string shipped with outgoing external API requests

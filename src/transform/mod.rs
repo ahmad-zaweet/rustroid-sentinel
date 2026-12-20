@@ -53,8 +53,12 @@ pub fn transform_neo_feed(feed: &NeoFeed) -> Vec<(Asteroid, Vec<Approach>)> {
 
             let mut approaches = Vec::with_capacity(neo.close_approach_data.len());
             for cad in &neo.close_approach_data {
+                let diameter_avg_km: f64 =
+                    (neo.estimated_diameter.kilometers.estimated_diameter_min
+                        + neo.estimated_diameter.kilometers.estimated_diameter_max)
+                        / 2.0;
                 let classification = classify_hazard(
-                    neo.estimated_diameter.kilometers.estimated_diameter_max,
+                    diameter_avg_km,
                     cad.relative_velocity.kilometers_per_second,
                     cad.miss_distance.astronomical,
                     neo.is_potentially_hazardous_asteroid,
@@ -97,21 +101,83 @@ pub fn transform_neo_feed(feed: &NeoFeed) -> Vec<(Asteroid, Vec<Approach>)> {
     results
 }
 
-/// Classifies the hazard level of a near-Earth approach based on physical and
-/// orbital parameters.
+/// Miss distance inside which an approach counts as close. It is NASA's own
+/// limit for a Potentially Hazardous Asteroid (Earth MOID of 0.05 AU or less).
+const CLOSE_APPROACH_DISTANCE_AU: f64 = 0.05;
+
+/// Impact energy from which a close approach is `High`. By the Palermo
+/// background frequency (`0.03 * E^-0.8` per year) an impact of this size
+/// happens about once in 210 years. NASA does not define this cut-off, so it
+/// is a heuristic of this project.
+const HIGH_ENERGY_THRESHOLD_MEGATONS: f64 = 10.0;
+
+/// Impact energy from which a close approach is `Medium`. About once in 33
+/// years by the Palermo background frequency. A heuristic, like the one above.
+const MEDIUM_ENERGY_THRESHOLD_MEGATONS: f64 = 1.0;
+
+/// Impact energy from which an approach is `Medium` at any distance. About
+/// once in 1,300 years by the Palermo background frequency. A heuristic.
+const ANY_DISTANCE_ENERGY_THRESHOLD_MEGATONS: f64 = 100.0;
+
+/// Bulk density assumed for every asteroid. NeoWs gives no density, and
+/// NASA's Sentry pages state none. A typical stony-asteroid value.
+const ASSUMED_DENSITY_KG_PER_CUBIC_METRE: f64 = 2600.0;
+
+/// Earth's escape velocity. A falling object gains it, so impact speed is
+/// higher than the relative speed that NeoWs reports.
+const EARTH_ESCAPE_VELOCITY_KM_PER_S: f64 = 11.186;
+
+const METRES_PER_KILOMETRE: f64 = 1000.0;
+
+/// Energy released by one megaton of TNT, in joules.
+const JOULES_PER_MEGATON_TNT: f64 = 4.184e15;
+
+/// Estimates the kinetic energy of an impact, in megatons of TNT.
 ///
-/// # Classification Rules
-///
-/// The classification is determined using a hierarchical approach (first match wins):
-///
-/// 1. **Critical**: NASA PHA designation AND miss distance < 0.05 AU.
-/// 2. **High**: Large asteroid (max diameter > 0.5 km) OR (fast velocity > 20 km/s AND close approach < 0.1 AU).
-/// 3. **Medium**: Medium-sized asteroid (max diameter > 0.1 km) OR moderately fast velocity (> 10 km/s).
-/// 4. **Low**: Any approach not meeting the above criteria.
+/// The asteroid is a sphere of `ASSUMED_DENSITY_KG_PER_CUBIC_METRE`. The
+/// impact speed is the relative speed combined with Earth's escape velocity.
+/// NASA states that Sentry energy is good to within a factor of three, and
+/// this estimate is no better.
 ///
 /// # Arguments
 ///
-/// * `diameter_max_km` - Maximum estimated diameter in kilometers.
+/// * `diameter_avg_km` - Average estimated diameter in kilometers.
+/// * `velocity_km_s` - Relative velocity in kilometers per second.
+///
+/// # Returns
+///
+/// The impact energy in megatons of TNT.
+pub fn compute_impact_energy_megatons(diameter_avg_km: f64, velocity_km_s: f64) -> f64 {
+    let diameter_metres: f64 = diameter_avg_km * METRES_PER_KILOMETRE;
+    let volume_cubic_metres: f64 = std::f64::consts::PI / 6.0 * diameter_metres.powi(3);
+    let mass_kg: f64 = ASSUMED_DENSITY_KG_PER_CUBIC_METRE * volume_cubic_metres;
+    let impact_velocity_m_s: f64 = (velocity_km_s.powi(2) + EARTH_ESCAPE_VELOCITY_KM_PER_S.powi(2))
+        .sqrt()
+        * METRES_PER_KILOMETRE;
+    0.5 * mass_kg * impact_velocity_m_s.powi(2) / JOULES_PER_MEGATON_TNT
+}
+
+/// Classifies the hazard level of a near-Earth approach from its impact
+/// energy, its miss distance and the NASA PHA designation.
+///
+/// # Classification Rules
+///
+/// First match wins:
+///
+/// 1. **Critical**: NASA PHA designation AND miss distance < 0.05 AU.
+/// 2. **High**: miss distance < 0.05 AU AND impact energy >= 10 Mt.
+/// 3. **Medium**: (miss distance < 0.05 AU AND impact energy >= 1 Mt) OR
+///    impact energy >= 100 Mt at any distance.
+/// 4. **Low**: Any approach not meeting the above criteria.
+///
+/// The 0.05 AU limit and the PHA designation come from NASA. The energy
+/// cut-offs are project heuristics, see [`compute_impact_energy_megatons`] for
+/// how the energy is estimated. Migration `010_recompute_hazard_classification.sql`
+/// holds the same rules in SQL and must change with this function.
+///
+/// # Arguments
+///
+/// * `diameter_avg_km` - Average estimated diameter in kilometers.
 /// * `velocity_km_s` - Relative velocity in kilometers per second.
 /// * `miss_distance_au` - Miss distance in astronomical units.
 /// * `is_pha` - Whether NASA designates this as a Potentially Hazardous Asteroid.
@@ -126,8 +192,8 @@ pub fn transform_neo_feed(feed: &NeoFeed) -> Vec<(Asteroid, Vec<Approach>)> {
 /// let hazard = classify_hazard(0.3, 15.0, 0.04, true);
 /// assert_eq!(hazard, HazardClassification::Critical);
 ///
-/// // A large non-PHA is still High risk
-/// let hazard = classify_hazard(0.6, 5.0, 0.5, false);
+/// // A large non-PHA passing close is High
+/// let hazard = classify_hazard(0.15, 15.0, 0.04, false);
 /// assert_eq!(hazard, HazardClassification::High);
 ///
 /// // A small, slow, and distant object is Low risk
@@ -136,15 +202,16 @@ pub fn transform_neo_feed(feed: &NeoFeed) -> Vec<(Asteroid, Vec<Approach>)> {
 /// ```
 #[inline]
 pub fn classify_hazard(
-    diameter_max_km: f64,
+    diameter_avg_km: f64,
     velocity_km_s: f64,
     miss_distance_au: f64,
     is_pha: bool,
 ) -> HazardClassification {
-    // Critical: NASA PHA + very close approach
-    if is_pha && miss_distance_au < 0.05 {
+    let is_close_approach: bool = miss_distance_au < CLOSE_APPROACH_DISTANCE_AU;
+
+    if is_pha && is_close_approach {
         warn!(
-            diameter_max_km,
+            diameter_avg_km,
             velocity_km_s,
             miss_distance_au,
             "CRITICAL hazard classification: PHA with very close approach"
@@ -152,17 +219,19 @@ pub fn classify_hazard(
         return HazardClassification::Critical;
     }
 
-    // High: Large asteroid OR fast + close
-    if diameter_max_km > 0.5 || (velocity_km_s > 20.0 && miss_distance_au < 0.1) {
+    let impact_energy_megatons: f64 =
+        compute_impact_energy_megatons(diameter_avg_km, velocity_km_s);
+
+    if is_close_approach && impact_energy_megatons >= HIGH_ENERGY_THRESHOLD_MEGATONS {
         return HazardClassification::High;
     }
 
-    // Medium: medium-sized or moderately fast
-    if diameter_max_km > 0.1 || velocity_km_s > 10.0 {
+    if (is_close_approach && impact_energy_megatons >= MEDIUM_ENERGY_THRESHOLD_MEGATONS)
+        || impact_energy_megatons >= ANY_DISTANCE_ENERGY_THRESHOLD_MEGATONS
+    {
         return HazardClassification::Medium;
     }
 
-    // Low: everything else
     HazardClassification::Low
 }
 
@@ -171,44 +240,73 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_compute_impact_energy_matches_hand_calculation() {
+        // 100 m, speed 0: mass 1.3614e9 kg at 11.186 km/s -> about 20.36 Mt.
+        let energy_megatons = compute_impact_energy_megatons(0.1, 0.0);
+        assert!(
+            (energy_megatons - 20.36).abs() < 0.1,
+            "got {energy_megatons}"
+        );
+    }
+
+    #[test]
     fn test_classify_critical() {
         let result = classify_hazard(0.3, 15.0, 0.04, true);
         assert_eq!(result, HazardClassification::Critical);
     }
 
     #[test]
-    fn test_classify_high_large_diameter() {
-        let result = classify_hazard(0.6, 5.0, 0.5, false);
+    fn test_classify_high_close_and_energetic() {
+        // 150 m at 15 km/s is about 187 Mt.
+        let result = classify_hazard(0.15, 15.0, 0.04, false);
         assert_eq!(result, HazardClassification::High);
     }
 
     #[test]
-    fn test_classify_high_fast_and_close() {
-        let result = classify_hazard(0.05, 25.0, 0.08, false);
-        assert_eq!(result, HazardClassification::High);
-    }
-
-    #[test]
-    fn test_classify_medium_diameter() {
-        let result = classify_hazard(0.15, 5.0, 0.5, false);
+    fn test_classify_medium_close_and_moderate_energy() {
+        // 50 m at 15 km/s is about 6.9 Mt.
+        let result = classify_hazard(0.05, 15.0, 0.04, false);
         assert_eq!(result, HazardClassification::Medium);
     }
 
     #[test]
-    fn test_classify_medium_velocity() {
-        let result = classify_hazard(0.05, 12.0, 0.5, false);
+    fn test_classify_medium_far_but_very_energetic() {
+        // 150 m at 15 km/s is about 187 Mt, above the any-distance cut-off.
+        let result = classify_hazard(0.15, 15.0, 0.5, false);
         assert_eq!(result, HazardClassification::Medium);
     }
 
     #[test]
-    fn test_classify_low() {
+    fn test_classify_low_close_but_weak() {
+        // 20 m at 15 km/s is about 0.44 Mt.
+        let result = classify_hazard(0.02, 15.0, 0.04, false);
+        assert_eq!(result, HazardClassification::Low);
+    }
+
+    #[test]
+    fn test_classify_low_far_and_moderate_energy() {
+        // About 3 Mt, but far away.
         let result = classify_hazard(0.05, 5.0, 0.5, false);
         assert_eq!(result, HazardClassification::Low);
     }
 
     #[test]
+    fn test_speed_alone_no_longer_raises_class() {
+        // A 10 m object at 30 km/s used to be High or Medium by speed alone.
+        let result = classify_hazard(0.01, 30.0, 0.04, false);
+        assert_eq!(result, HazardClassification::Low);
+    }
+
+    #[test]
+    fn test_pha_at_exact_limit_is_not_critical() {
+        // The limit is strict: 0.05 AU is not "inside" it.
+        let result = classify_hazard(0.3, 15.0, CLOSE_APPROACH_DISTANCE_AU, true);
+        assert_ne!(result, HazardClassification::Critical);
+    }
+
+    #[test]
     fn test_pha_not_close_enough_for_critical() {
-        // PHA but not close enough → should NOT be Critical
+        // A PHA beyond the limit is not Critical, but its energy keeps it Medium.
         let result = classify_hazard(0.3, 15.0, 0.1, true);
         assert_eq!(result, HazardClassification::Medium);
     }

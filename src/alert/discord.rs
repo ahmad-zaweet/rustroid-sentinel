@@ -1,62 +1,68 @@
 //! # Discord Alert Integration
 //!
-//! This module provides a Discord webhook client for sending formatted asteroid
-//! alert notifications. It uses the [`serenity`] library to construct rich embeds
-//! with color-coded hazard levels and numerical formatting.
+//! A Discord webhook client. Approach alerts are Components V2 messages that
+//! [`build_approach_message`] builds and this client posts with `reqwest`
+//! (serenity 0.12 has no Components V2 support). The weekly report is a
+//! Components V2 message too, built by [`build_weekly_report_message`].
 //!
 //! ## Features
 //!
-//! - **Rich Embeds**: Formatted alerts with color coding (Critical=Red, High=Orange, etc.)
-//! - **Idempotency**: Skips sending if webhook URL is empty
-//! - **Error Handling**: Logs warnings and returns gracefully on failures
+//! - **Message id:** `send_alert` returns the id of the posted message, so a
+//!   later run can edit it.
+//! - **Skips quietly:** an empty webhook URL sends nothing and returns `Ok(None)`.
+//! - **No secrets in errors:** errors never include the webhook URL, which
+//!   contains the webhook token.
 //!
 //! ## Example
 //!
 //! ```rust,no_run
-//! use rustroid_sentinel::alert::discord::{AsteroidApproachAlert, DiscordClient};
+//! use rustroid_sentinel::alert::discord::{AlertOrbitDetails, AsteroidApproachAlert, DiscordClient};
+//! use rustroid_sentinel::alert::error::AlertError;
 //! use rustroid_sentinel::settings::DiscordConfig;
-//! use chrono::NaiveDate;
 //!
-//! # async fn example() -> Result<(), serenity::Error> {
+//! # async fn example() -> Result<(), AlertError> {
 //! let config = DiscordConfig {
 //!     webhook_url: "https://discord.com/api/webhooks/...".to_string(),
 //!     timeout_seconds: 30,
 //!     max_retries: 3,
+//!     sentinel_base_url: "https://rustroid-sentinel.onrender.com".to_string(),
 //! };
 //!
 //! let client = DiscordClient::new(config);
-//! let date = NaiveDate::from_ymd_opt(2024, 6, 15).unwrap();
 //!
-//! client.send_alert(AsteroidApproachAlert {
-//!     title: "Hazardous Asteroid",
+//! let message_id = client.send_alert(AsteroidApproachAlert {
 //!     asteroid_name: "2024 AB12",
+//!     neo_reference_id: "3542519",
+//!     asteroid_url: "https://ssd.jpl.nasa.gov/tools/sbdb_lookup.html#/?sstr=2024%20AB12",
 //!     hazard: "High",
-//!     date: &date,
+//!     approach_epoch_ms: 1_798_641_991_000,
 //!     miss_distance_km: 150_000.0,
+//!     miss_distance_lunar: 0.39,
 //!     velocity_km_h: 72_000.0,
-//!     diameter_avg_km: 0.75,
+//!     diameter_min_km: 0.5,
+//!     diameter_max_km: 1.0,
+//!     is_sentry_object: false,
 //!     torino_scale: None,
 //!     palermo_scale: None,
+//!     impact_probability: None,
+//!     sentry_checked_at: None,
+//!     orbit: AlertOrbitDetails::default(),
 //! }).await?;
+//! # let _ = message_id;
 //! # Ok(())
 //! # }
 //! ```
 
-use crate::api::handlers::dashboard::format_number;
+use crate::alert::approach_message::build_approach_message;
+use crate::alert::components::is_usable_button_url;
+use crate::alert::error::AlertError;
+use crate::alert::weekly_report_message::build_weekly_report_message;
 use crate::database::report::WeeklyReportSummary;
-use crate::settings::DiscordConfig;
-use serenity::builder::{CreateEmbed, ExecuteWebhook};
-use serenity::http::Http;
-use serenity::model::colour::Colour;
-use serenity::model::webhook::Webhook;
-use std::sync::Arc;
-use tracing::{info, warn};
-
-/// Kilometers per astronomical unit.
-const KM_PER_AU: f64 = 149_597_870.7;
+use crate::settings::{DEFAULT_SENTINEL_BASE_URL, DiscordConfig};
+use tracing::{error, info, warn};
 
 /// Formats a number with thousands separators (e.g. `144832.0` -> `144,832`).
-fn format_commas(num: f64) -> String {
+pub(crate) fn format_commas(num: f64) -> String {
     let rounded = num.round() as i64;
     let digits = rounded.abs().to_string();
     let mut grouped = String::new();
@@ -76,243 +82,235 @@ fn format_commas(num: f64) -> String {
 
 /// Client for interacting with Discord webhooks.
 ///
-/// This client uses the `serenity` library to send formatted alerts and embeds
-/// to a configured Discord webhook URL.
+/// This client posts Components V2 messages to a configured Discord webhook URL.
 #[derive(Clone)]
 pub struct DiscordClient {
-    http: Arc<Http>,
+    /// Posts every message. Serenity 0.12 cannot send Components V2.
+    http_client: reqwest::Client,
     config: DiscordConfig,
+    /// The configured dashboard address without a trailing slash, or the
+    /// production address when the configured value is not a usable URL.
+    sentinel_base_url: String,
+}
+
+/// Removes trailing slashes, so builders can append `/dashboard/...`. A value
+/// that is not a usable `http(s)` URL would make Discord reject every
+/// message, so it is logged and replaced by the production address.
+fn normalize_sentinel_base_url(configured_base_url: &str) -> String {
+    let trimmed_base_url = configured_base_url.trim().trim_end_matches('/');
+    if is_usable_button_url(trimmed_base_url) {
+        return trimmed_base_url.to_string();
+    }
+    error!(
+        sentinel_base_url = trimmed_base_url,
+        "discord.sentinel_base_url is not a usable http(s) URL, using the default"
+    );
+    DEFAULT_SENTINEL_BASE_URL.to_string()
+}
+
+/// Orbital details shown in an alert.
+///
+/// Every field is optional: an asteroid can have no `asteroid_orbits` row yet,
+/// and JPL does not list every value (spectral class and albedo are often
+/// missing).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AlertOrbitDetails<'a> {
+    /// JPL orbit class, e.g. "Aten" or "Apollo".
+    pub orbit_class: Option<&'a str>,
+    /// Spectral (taxonomic) class, e.g. "Sq".
+    pub spectral_class: Option<&'a str>,
+    /// Geometric albedo (0-1).
+    pub albedo: Option<f64>,
+    /// Orbital eccentricity.
+    pub eccentricity: Option<f64>,
+    /// Orbital inclination in degrees.
+    pub inclination_deg: Option<f64>,
+    /// Orbital period in days.
+    pub orbital_period_days: Option<f64>,
 }
 
 /// Data describing a single asteroid close-approach alert.
 pub struct AsteroidApproachAlert<'a> {
-    /// The alert title (e.g., "Hazardous Asteroid Approach").
-    pub title: &'a str,
     /// The name of the asteroid.
     pub asteroid_name: &'a str,
-    /// The hazard classification string.
+    /// NASA's reference id for the asteroid, used to link to its dashboard page.
+    pub neo_reference_id: &'a str,
+    /// JPL page for the asteroid. The "View in JPL database" button is left
+    /// out unless this is an `http(s)` URL of at most 512 characters.
+    pub asteroid_url: &'a str,
+    /// The hazard classification string. It picks the accent colour of the
+    /// message and is not related to the Torino scale.
     pub hazard: &'a str,
-    /// The close approach date.
-    pub date: &'a chrono::NaiveDate,
+    /// Time of closest approach, in milliseconds since the Unix epoch.
+    pub approach_epoch_ms: i64,
     /// The miss distance in kilometers.
     pub miss_distance_km: f64,
+    /// The miss distance in lunar distances (1 LD is the mean Earth-Moon distance).
+    pub miss_distance_lunar: f64,
     /// The relative velocity in km/h.
     pub velocity_km_h: f64,
-    /// The average (midpoint) estimated diameter in kilometers.
-    pub diameter_avg_km: f64,
+    /// Lower bound of the estimated diameter in kilometers.
+    pub diameter_min_km: f64,
+    /// Upper bound of the estimated diameter in kilometers.
+    pub diameter_max_km: f64,
+    /// Whether NeoWs lists this asteroid on the Sentry impact-risk list.
+    pub is_sentry_object: bool,
     /// JPL Sentry Torino Scale (0-10), if this asteroid is a currently
     /// tracked virtual impactor.
     pub torino_scale: Option<i16>,
     /// JPL Sentry cumulative Palermo Scale, if this asteroid is a currently
     /// tracked virtual impactor.
     pub palermo_scale: Option<f64>,
+    /// JPL Sentry cumulative impact probability over all future impacts
+    /// Sentry has found, if this asteroid is a currently tracked virtual
+    /// impactor.
+    pub impact_probability: Option<f64>,
+    /// When the Sentry data above was last fetched.
+    pub sentry_checked_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Orbital elements and classification.
+    pub orbit: AlertOrbitDetails<'a>,
+}
+
+/// Longest part of a Discord error body that is kept in an error message.
+const ERROR_BODY_MAX_CHARACTERS: usize = 300;
+
+/// Maps a non-success webhook response to an [`AlertError`].
+async fn build_error_for_failed_response(
+    status: reqwest::StatusCode,
+    response: reqwest::Response,
+) -> AlertError {
+    let retry_after_header = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<f64>().ok());
+    let body = response.text().await.unwrap_or_default();
+
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let retry_after_body = serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|parsed| parsed["retry_after"].as_f64());
+        let retry_after_seconds = retry_after_header.or(retry_after_body).unwrap_or(1.0);
+        return AlertError::RateLimited {
+            retry_after: std::time::Duration::from_secs_f64(retry_after_seconds.max(0.0)),
+        };
+    }
+    if status.is_server_error() {
+        return AlertError::ServiceUnavailable(format!("Discord returned HTTP {status}"));
+    }
+    AlertError::DiscordRejected {
+        status: status.as_u16(),
+        body: body.chars().take(ERROR_BODY_MAX_CHARACTERS).collect(),
+    }
 }
 
 impl DiscordClient {
     /// Creates a new `DiscordClient` from the provided configuration.
     pub fn new(config: DiscordConfig) -> Self {
+        let http_client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(
+                config.timeout_seconds.into(),
+            ))
+            .build()
+            .unwrap_or_default();
+        let sentinel_base_url = normalize_sentinel_base_url(&config.sentinel_base_url);
         Self {
-            http: Arc::new(Http::new("")),
+            http_client,
             config,
+            sentinel_base_url,
         }
     }
 
-    /// Sends an alert notification to the configured Discord webhook.
+    /// Sends one approach alert to the configured Discord webhook as a
+    /// Components V2 message (see [`build_approach_message`]).
     ///
-    /// Formats the asteroid data into an embed with color coding based on
-    /// hazard level (Critical: Red, High: Orange, Default: Gold).
-    ///
-    /// # Arguments
-    ///
-    /// * `title` - The alert title (e.g., "Hazardous Asteroid Approach").
-    /// * `asteroid_name` - The name of the asteroid.
-    /// * `hazard` - The hazard classification string.
-    /// * `details` - Additional approach details for the embed fields.
+    /// Returns the id of the posted message, so a later run can edit it.
+    /// Returns `Ok(None)` when the webhook URL is empty (nothing is sent), or
+    /// when Discord accepted the message but did not report an id.
     ///
     /// # Errors
     ///
-    /// Returns a `serenity::Error` if the webhook execution fails.
-    /// Sends a modernized alert notification to the configured Discord webhook.
-    ///
-    /// Formats the asteroid data into a premium embed with color coding,
-    /// categorized fields, and high-fidelity numerical formatting.
-    ///
-    /// # Arguments
-    ///
-    /// * `alert` - The asteroid approach data to format into the embed.
-    ///
-    /// # Errors
-    ///
-    /// Returns a `serenity::Error` if the webhook execution fails.
+    /// - [`AlertError::RateLimited`] when Discord answers HTTP 429.
+    /// - [`AlertError::ServiceUnavailable`] on a network failure or HTTP 5xx.
+    /// - [`AlertError::DiscordRejected`] on any other non-success status.
     pub async fn send_alert(
         &self,
         alert: AsteroidApproachAlert<'_>,
-    ) -> Result<(), Box<serenity::Error>> {
+    ) -> Result<Option<String>, AlertError> {
         if self.config.webhook_url.is_empty() {
             warn!("Discord webhook URL is empty, skipping alert.");
-            return Ok(());
+            return Ok(None);
         }
 
-        let webhook = Webhook::from_url(&self.http, &self.config.webhook_url).await?;
+        let message = build_approach_message(&alert, &self.sentinel_base_url);
+        let message_id = self.post_webhook_message(&message).await?;
 
-        // Hazard Token Hex Color Mapping
-        let color = match alert.hazard {
-            "Critical" => Colour::from_rgb(239, 68, 68), // #EF4444 hazard-critical
-            "High" => Colour::from_rgb(249, 115, 22),    // #F97316 hazard-high
-            "Medium" => Colour::from_rgb(234, 179, 8),   // #EAB308 hazard-medium
-            _ => Colour::from_rgb(34, 197, 94),          // #22C55E hazard-low
-        };
+        info!(
+            asteroid = alert.asteroid_name,
+            message_id = message_id.as_deref().unwrap_or("unknown"),
+            "Sent Discord alert"
+        );
 
-        // Format numbers for readability
-        let miss_str = if alert.miss_distance_km >= 1_000_000.0 {
-            format!("{:.2}M km", alert.miss_distance_km / 1_000_000.0)
-        } else {
-            format!("{:.0} km", alert.miss_distance_km)
-        };
-
-        let vel_str = format!("{} km/h", format_commas(alert.velocity_km_h));
-        let diameter_str = format!("{:.3} km", alert.diameter_avg_km);
-        let au = alert.miss_distance_km / KM_PER_AU;
-        let torino_str = alert
-            .torino_scale
-            .map(|t| t.to_string())
-            .unwrap_or_else(|| "—".to_string());
-
-        let mut embed = CreateEmbed::new()
-            .title(format!("{}: {}", alert.title, alert.asteroid_name))
-            .description(format!(
-                "Target crosses inside {au:.2} AU on {}.",
-                alert.date
-            ))
-            .color(color)
-            .thumbnail("https://rustroid-sentinel.onrender.com/img/logo-mark.png")
-            .field("Status", alert.hazard, true)
-            .field("Approach", format!("{}", alert.date), true)
-            .field("Torino", torino_str, true)
-            .field("Miss distance", miss_str, true)
-            .field("Velocity", vel_str, true)
-            .field("Diameter", diameter_str, true);
-
-        // Only PHA/Sentry-flagged objects that are currently tracked virtual
-        // impactors have a Palermo scale; keep it as a trailing field so it
-        // doesn't disturb the 3-column grid above.
-        if let Some(palermo) = alert.palermo_scale {
-            embed = embed.field("Palermo Scale", format!("{palermo:.2}"), false);
-        }
-
-        let embed = embed
-            .footer(
-                serenity::builder::CreateEmbedFooter::new("Rustroid Sentinel")
-                    .icon_url("https://rustroid-sentinel.onrender.com/img/favicon-32x32.png"),
-            )
-            .timestamp(
-                serenity::model::Timestamp::from_unix_timestamp(chrono::Utc::now().timestamp())
-                    .unwrap_or_else(|_| serenity::model::Timestamp::default()),
-            );
-
-        let builder = ExecuteWebhook::new()
-            .username("Rustroid Sentinel Central")
-            .avatar_url("https://rustroid-sentinel.onrender.com/img/logo-mark.png")
-            .content(if alert.hazard == "Critical" || alert.hazard == "High" {
-                "Critical approach detected"
-            } else {
-                "New asteroid approach recorded"
-            })
-            .embeds(vec![embed]);
-
-        webhook.execute(&self.http, false, builder).await?;
-
-        info!("Sent modernized Discord alert for {}", alert.asteroid_name);
-
-        Ok(())
+        Ok(message_id)
     }
 
-    /// Sends the weekly summary report to the configured Discord webhook.
+    /// Posts a Components V2 body and returns the new message id.
+    ///
+    /// Errors never include the webhook URL, because it contains the webhook
+    /// token and would end up in the logs.
+    async fn post_webhook_message(
+        &self,
+        message: &serde_json::Value,
+    ) -> Result<Option<String>, AlertError> {
+        let mut url = reqwest::Url::parse(&self.config.webhook_url).map_err(|_| {
+            AlertError::ServiceUnavailable("the Discord webhook URL is not a valid URL".to_string())
+        })?;
+        url.query_pairs_mut()
+            .append_pair("wait", "true")
+            .append_pair("with_components", "true");
+
+        let response = self
+            .http_client
+            .post(url)
+            .json(message)
+            .send()
+            .await
+            .map_err(|error| {
+                AlertError::ServiceUnavailable(format!(
+                    "request to Discord failed: {}",
+                    error.without_url()
+                ))
+            })?;
+
+        let status = response.status();
+        if status.is_success() {
+            let body: serde_json::Value = response.json().await.unwrap_or_default();
+            return Ok(body["id"].as_str().map(str::to_string));
+        }
+        Err(build_error_for_failed_response(status, response).await)
+    }
+
+    /// Sends the weekly summary report to the configured Discord webhook as a
+    /// Components V2 message (see [`build_weekly_report_message`]).
+    ///
+    /// Sends nothing when the webhook URL is empty.
     ///
     /// # Errors
     ///
-    /// Returns a `serenity::Error` if the webhook execution fails.
+    /// - [`AlertError::RateLimited`] when Discord answers HTTP 429.
+    /// - [`AlertError::ServiceUnavailable`] on a network failure or HTTP 5xx.
+    /// - [`AlertError::DiscordRejected`] on any other non-success status.
     pub async fn send_weekly_report(
         &self,
         summary: &WeeklyReportSummary,
-    ) -> Result<(), Box<serenity::Error>> {
+    ) -> Result<(), AlertError> {
         if self.config.webhook_url.is_empty() {
             warn!("Discord webhook URL is empty, skipping weekly report.");
             return Ok(());
         }
 
-        let webhook = Webhook::from_url(&self.http, &self.config.webhook_url).await?;
-
-        let mut embed = CreateEmbed::new()
-            .title(format!(
-                "Weekly Report · {} → {}",
-                summary.start_date.format("%b %d"),
-                summary.end_date.format("%b %d")
-            ))
-            .description(format!(
-                "{} close approaches recorded this week.",
-                summary.total_approaches
-            ))
-            .color(Colour::from_rgb(124, 58, 237)) // #7C3AED nebula-purple
-            .thumbnail("https://rustroid-sentinel.onrender.com/img/logo-mark.png")
-            .field("Total", format!("{}", summary.total_approaches), true)
-            .field(
-                "Critical / High",
-                format!("{} / {}", summary.critical_count, summary.high_count),
-                true,
-            )
-            .field(
-                "Medium / Low",
-                format!("{} / {}", summary.medium_count, summary.low_count),
-                true,
-            );
-
-        if summary.closest_approach.is_some()
-            || summary.fastest_approach.is_some()
-            || summary.largest_asteroid.is_some()
-        {
-            if let Some(closest) = &summary.closest_approach {
-                embed = embed.field(
-                    "Closest",
-                    format!("{} km", format_number(closest.miss_distance_km)),
-                    true,
-                );
-            }
-
-            if let Some(fastest) = &summary.fastest_approach {
-                embed = embed.field(
-                    "Fastest",
-                    format!("{} km/h", format_commas(fastest.velocity_km_per_h)),
-                    true,
-                );
-            }
-
-            if let Some(largest) = &summary.largest_asteroid {
-                embed = embed.field(
-                    "Largest",
-                    format!("{:.3} km", largest.estimated_diameter_avg_km),
-                    true,
-                );
-            }
-        }
-
-        let embed = embed
-            .footer(
-                serenity::builder::CreateEmbedFooter::new("Rustroid Sentinel")
-                    .icon_url("https://rustroid-sentinel.onrender.com/img/favicon-32x32.png"),
-            )
-            .timestamp(
-                serenity::model::Timestamp::from_unix_timestamp(chrono::Utc::now().timestamp())
-                    .unwrap_or_else(|_| serenity::model::Timestamp::default()),
-            );
-
-        let builder = ExecuteWebhook::new()
-            .username("Rustroid Sentinel Central")
-            .avatar_url("https://rustroid-sentinel.onrender.com/img/logo-mark.png")
-            .content("Weekly asteroid activity report")
-            .embeds(vec![embed]);
-
-        webhook.execute(&self.http, false, builder).await?;
+        let message = build_weekly_report_message(summary, &self.sentinel_base_url);
+        self.post_webhook_message(&message).await?;
 
         info!(
             total = summary.total_approaches,
@@ -327,34 +325,80 @@ impl DiscordClient {
 mod tests {
     use super::*;
 
+    fn build_test_alert() -> AsteroidApproachAlert<'static> {
+        AsteroidApproachAlert {
+            asteroid_name: "2024 AB12",
+            neo_reference_id: "3542519",
+            asteroid_url: "https://ssd.jpl.nasa.gov/tools/sbdb_lookup.html#/?sstr=2024AB12",
+            hazard: "High",
+            approach_epoch_ms: 1_798_641_991_000,
+            miss_distance_km: 3_770_000.0,
+            miss_distance_lunar: 9.8,
+            velocity_km_h: 28_400.0,
+            diameter_min_km: 0.147,
+            diameter_max_km: 0.337,
+            is_sentry_object: false,
+            torino_scale: None,
+            palermo_scale: None,
+            impact_probability: None,
+            sentry_checked_at: None,
+            orbit: AlertOrbitDetails::default(),
+        }
+    }
+
+    #[test]
+    fn test_normalize_sentinel_base_url_trims_trailing_slashes() {
+        assert_eq!(
+            normalize_sentinel_base_url(" http://localhost:8000// "),
+            "http://localhost:8000"
+        );
+    }
+
+    #[test]
+    fn test_normalize_sentinel_base_url_falls_back_when_unusable() {
+        for unusable_base_url in ["", "not a url", "javascript:alert(1)"] {
+            assert_eq!(
+                normalize_sentinel_base_url(unusable_base_url),
+                DEFAULT_SENTINEL_BASE_URL
+            );
+        }
+    }
+
     #[tokio::test]
     async fn test_discord_client_skip_empty_webhook() {
         let config = DiscordConfig {
             webhook_url: "".to_string(),
             timeout_seconds: 30,
             max_retries: 3,
+            sentinel_base_url: DEFAULT_SENTINEL_BASE_URL.to_string(),
         };
 
         let client = DiscordClient::new(config);
-        let date = chrono::NaiveDate::from_ymd_opt(2024, 6, 15).unwrap();
 
-        let result = client
-            .send_alert(AsteroidApproachAlert {
-                title: "Test",
-                asteroid_name: "Asteroid",
-                hazard: "High",
-                date: &date,
-                miss_distance_km: 100.0,
-                velocity_km_h: 100.0,
-                diameter_avg_km: 0.5,
-                torino_scale: None,
-                palermo_scale: None,
-            })
-            .await;
+        let result = client.send_alert(build_test_alert()).await;
 
         assert!(
-            result.is_ok(),
-            "Should return OK without sending if webhook is empty"
+            matches!(result, Ok(None)),
+            "Should return Ok(None) without sending if webhook is empty"
         );
+    }
+
+    #[tokio::test]
+    async fn test_invalid_webhook_url_error_does_not_echo_the_url() {
+        let config = DiscordConfig {
+            webhook_url: "not-a-url-with-secret-token".to_string(),
+            timeout_seconds: 30,
+            max_retries: 3,
+            sentinel_base_url: DEFAULT_SENTINEL_BASE_URL.to_string(),
+        };
+
+        let client = DiscordClient::new(config);
+
+        let error = client
+            .send_alert(build_test_alert())
+            .await
+            .expect_err("an invalid URL must fail");
+
+        assert!(!error.to_string().contains("secret-token"));
     }
 }

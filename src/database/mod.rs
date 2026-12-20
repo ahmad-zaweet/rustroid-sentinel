@@ -68,6 +68,12 @@ impl DatabasePool {
         Ok(Self { pool })
     }
 
+    /// Wraps an existing [`PgPool`], for callers that already hold a
+    /// connected pool (integration tests build one per test database).
+    pub fn from_pool(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
     /// Returns a reference to the underlying [`PgPool`].
     ///
     /// This can be used to perform ad-hoc queries or interact directly with `sqlx`.
@@ -114,6 +120,14 @@ impl DatabasePool {
 
         let migration_sql_008 = include_str!("../../migrations/008_add_asteroid_embeddings.sql");
         sqlx::raw_sql(migration_sql_008).execute(&self.pool).await?;
+
+        let migration_sql_009 =
+            include_str!("../../migrations/009_add_sentry_impact_probability.sql");
+        sqlx::raw_sql(migration_sql_009).execute(&self.pool).await?;
+
+        let migration_sql_010 =
+            include_str!("../../migrations/010_recompute_hazard_classification.sql");
+        sqlx::raw_sql(migration_sql_010).execute(&self.pool).await?;
 
         info!("Database migrations completed successfully");
         Ok(())

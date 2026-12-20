@@ -1,19 +1,27 @@
 ![Rustroid Sentinel Cover Image](assets/rustroid-sentinel-cover.png)
-
+<!--  -->
 # Rustroid Sentinel
 
+![Rust](https://img.shields.io/badge/rust-1.95%2B-%23CE422B.svg?style=for-the-badge&logo=rust&logoColor=white)
+![Axum](https://img.shields.io/badge/axum-0.8%2B-%23E0234E.svg?style=for-the-badge)
+![Tokio](https://img.shields.io/badge/tokio-1.54%2B-%23007ACC.svg?style=for-the-badge&logo=tokio&logoColor=white)
+![SQLx](https://img.shields.io/badge/sqlx-0.9%2B-%23000000.svg?style=for-the-badge)
+![Postgres](https://img.shields.io/badge/postgres-17%2B-%23316192.svg?style=for-the-badge&logo=postgresql&logoColor=white)
+![pgvector](https://img.shields.io/badge/pgvector-extension-%23336791.svg?style=for-the-badge)
+![Moka](https://img.shields.io/badge/moka-0.12%2B-%23F5A623.svg?style=for-the-badge)
+![Serenity](https://img.shields.io/badge/serenity-0.12%2B-%235865F2.svg?style=for-the-badge)
+![Askama](https://img.shields.io/badge/askama-0.16%2B-%23B7410E.svg?style=for-the-badge)
+![HTMX](https://img.shields.io/badge/htmx-2.0%2B-%233366CC.svg?style=for-the-badge&logo=htmx&logoColor=white)
+![Tailwind CSS](https://img.shields.io/badge/tailwindcss-4.3%2B-%2306B6D4.svg?style=for-the-badge&logo=tailwindcss&logoColor=white)
+![OpenTelemetry](https://img.shields.io/badge/opentelemetry-0.33%2B-%23425CC7.svg?style=for-the-badge&logo=opentelemetry&logoColor=white)
+![Prometheus](https://img.shields.io/badge/prometheus-0.14%2B-%23E6522C.svg?style=for-the-badge&logo=prometheus&logoColor=white)
+![Docker](https://img.shields.io/badge/docker-29%2B-%230db7ed.svg?style=for-the-badge&logo=docker&logoColor=white)
+![GitLab CI](https://img.shields.io/badge/gitlab%20ci-pipeline-%23FC6D26.svg?style=for-the-badge&logo=gitlab&logoColor=white)
+[![Version](https://img.shields.io/gitlab/v/tag/AhmadZaweet%2Frustroid-sentinel?style=for-the-badge&label=version&color=informational)](https://gitlab.com/AhmadZaweet/rustroid-sentinel/-/tags)
+[![Discord](https://img.shields.io/badge/discord-community-%235865F2.svg?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/GHT55B3Mdp)
+[![Live Deployment](https://img.shields.io/badge/render-live-success?style=for-the-badge&logo=render&logoColor=white)](https://rustroid-sentinel.onrender.com/)
+
 [![pipeline status](https://gitlab.com/AhmadZaweet/rustroid-sentinel/badges/master/pipeline.svg)](https://gitlab.com/AhmadZaweet/rustroid-sentinel/-/commits/master)
-[![Latest Tag](https://img.shields.io/gitlab/v/tag/AhmadZaweet%2Frustroid-sentinel?style=flat&label=version)](https://gitlab.com/AhmadZaweet/rustroid-sentinel/-/tags)
-
-![Rust](https://img.shields.io/badge/rust-1.95%2B-orange.svg?style=flat&logo=rust&logoColor=white)
-![Axum](https://img.shields.io/badge/axum-%23E0234E.svg?style=flat)
-![Tokio](https://img.shields.io/badge/tokio-%23007ACC.svg?style=flat&logo=tokio)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-316192?style=flat&logo=postgresql&logoColor=white)
-![SQLx](https://img.shields.io/badge/sqlx-%23000000.svg?style=flat&logo=&logoColor=white)
-![OpenTelemetry](https://img.shields.io/badge/OpenTelemetry-%23000000.svg?style=flat&logo=opentelemetry&logoColor=white)
-
-[![Discord](https://img.shields.io/badge/Discord-%235865F2.svg?style=flat&logo=discord&logoColor=white)](https://discord.gg/GHT55B3Mdp)
-[![Live Deployment](https://img.shields.io/badge/Render-Live-success?style=flat&logo=render&logoColor=white)](https://rustroid-sentinel.onrender.com/)
 
 ## Table of Contents
 
@@ -64,7 +72,7 @@ Grouped by what each cluster of decisions actually buys, not by which module it 
 - **Bulk UPSERT via `UNNEST`** — asteroid/approach batches write as a single `INSERT ... SELECT * FROM UNNEST($1::uuid[], ...)` per chunk inside one transaction instead of row-by-row inserts, turning an N-round-trip write into one ([`src/database/repository.rs`](src/database/repository.rs)).
 - **Idempotent alerting** — a `LEFT JOIN alerts ... WHERE al.id IS NULL` query, backed by a `UNIQUE (approach_id, alert_type)` constraint, guarantees an approach is alerted at most once per channel even if the alert run itself crashes mid-batch and gets retried ([`src/alert/service.rs`](src/alert/service.rs), [`migrations/002_create_alerts_table.sql`](migrations/002_create_alerts_table.sql)).
 - **Generated column for average diameter** — `estimated_diameter_avg_km` is `GENERATED ALWAYS AS ((min+max)/2.0) STORED`, so the average can never drift out of sync with `min`/`max` the way an application-computed copy could ([`migrations/003_add_diameter_avg_column.sql`](migrations/003_add_diameter_avg_column.sql)).
-- **Rule-based hazard classification** — a pure function scores each approach Critical/High/Medium/Low from PHA designation, diameter, velocity, and miss distance, independently unit-tested against every threshold boundary, so classification is deterministic and auditable rather than an opaque scoring blob ([`src/transform/mod.rs`](src/transform/mod.rs)).
+- **Rule-based hazard classification** — a pure function scores each approach Critical/High/Medium/Low from the NASA PHA designation, the 0.05 AU close-approach limit, and an estimated impact energy in megatons (average diameter, 2600 kg/m³ density, speed combined with Earth's escape velocity). The PHA flag and the 0.05 AU limit are NASA's. The 1, 10 and 100 Mt cut-offs are project heuristics set against the Palermo background impact frequency. Rules are unit-tested at their boundaries and checked against the recompute migration, so classification is deterministic and auditable rather than an opaque scoring blob ([`src/transform/mod.rs`](src/transform/mod.rs)).
 
 **Defense-in-depth API layer.** No single control is load-bearing on its own — rate limiting, CSP, CORS, and body caps each independently bound a different failure mode, `tower`-composed in [`src/server/router.rs`](src/server/router.rs).
 
@@ -99,13 +107,13 @@ Grouped by what each cluster of decisions actually buys, not by which module it 
 **Catalog intelligence & enrichment.** Beyond ingest-and-alert, the system builds a queryable picture of the whole NEO catalog, not just the approaches that triggered an alert.
 
 - **Live SSE hazard stream** — `GET /api/events/hazards` fans out newly-loaded Critical/High approaches over Server-Sent Events with a 15s keep-alive and a typed `lagged` event (with skip count) for subscribers that fall behind, instead of a silent gap; fed by an internal webhook rather than Postgres `LISTEN/NOTIFY` specifically so it survives a pooled (PgBouncer transaction-mode) database connection where `LISTEN` isn't available ([`src/events/`](src/events/), [`docs/NEON_SERVERLESS_PLAN.md`](docs/NEON_SERVERLESS_PLAN.md)).
-- **Real Torino/Palermo hazard scoring via JPL Sentry** — `sentry` checks every `is_sentry_object` asteroid against JPL's Sentry impact-monitoring API and stores actual `torino_scale`/`palermo_scale` values, not a locally-approximated score, incremental via `sentry_checked_at` ([`src/nasa/jpl_sentry/`](src/nasa/jpl_sentry/), [`migrations/005_add_sentry_hazard_scales.sql`](migrations/005_add_sentry_hazard_scales.sql)). Those scores surface directly in Discord alert embeds too — Torino is always shown, Palermo appears as a trailing field when the asteroid has one ([`src/alert/discord.rs`](src/alert/discord.rs)).
+- **Real Torino/Palermo hazard scoring via JPL Sentry** — `sentry` checks every `is_sentry_object` asteroid against JPL's Sentry impact-monitoring API and stores actual `torino_scale`/`palermo_scale` values, not a locally-approximated score, incremental via `sentry_checked_at` ([`src/nasa/jpl_sentry/`](src/nasa/jpl_sentry/), [`migrations/005_add_sentry_hazard_scales.sql`](migrations/005_add_sentry_hazard_scales.sql)). Those scores surface in Discord alerts too, which are Components V2 messages ([`src/alert/approach_message.rs`](src/alert/approach_message.rs)): a headline with a live countdown, one paragraph on distance, size and speed, the Torino band in NASA's words next to the Sentry impact probability (with its scope stated), a bullet list of orbit and Sentry details, and link buttons. The accent colour follows our hazard class (Critical, High, Medium, Low), which is computed from size, speed, distance and the PHA flag and is independent of the Torino scale, and a value that does not exist shows as `-`. Objects that are not on the Sentry list get no risk paragraph. The impact probability is stored in `impact_probability` ([`migrations/009_add_sentry_impact_probability.sql`](migrations/009_add_sentry_impact_probability.sql)), and the sender returns the Discord message id, which is saved in the `alerts` row so a later run can edit the message.
 - **Orbital-element enrichment via JPL SBDB** — `orbits` fetches eccentricity, semi-major axis, inclination, orbit class, spectral class, and albedo for every asteroid, incremental via `orbit_checked_at`, with a consecutive-failure abort so a throttled/blocked run stops instead of escalating into a hard block ([`src/nasa/jpl_sbdb/`](src/nasa/jpl_sbdb/), [`migrations/006_add_asteroid_orbits.sql`](migrations/006_add_asteroid_orbits.sql)).
 - **Browsable, searchable catalog** — `GET /asteroids` / `GET /asteroids/{neo_reference_id}` serve keyset-paginated (opaque cursor, no `OFFSET`) list and detail views with filters across hazard class, PHA flag, date/diameter range, orbit class, spectral class, albedo, and Torino/Palermo minimums, plus trigram (`pg_trgm`) name search ([`src/api/handlers/catalog.rs`](src/api/handlers/catalog.rs), [`migrations/007_pg_trgm_name_index.sql`](migrations/007_pg_trgm_name_index.sql)). The main dashboard table has its own lighter-weight `sentry_only` toggle (`GET /dashboard/table?sentry_only=true`) that filters to asteroids with a non-null Torino/Palermo score ([`src/api/handlers/dashboard.rs`](src/api/handlers/dashboard.rs)).
 - **pgvector similarity search** — `vectorize` computes a normalized 16-dimension feature embedding per asteroid into an HNSW-indexed table; `GET /api/asteroids/{id}/similar` does a read-only nearest-neighbor lookup, with the index rebuilt only by the batch job, never on request ([`src/transform/embedding.rs`](src/transform/embedding.rs), [`migrations/008_add_asteroid_embeddings.sql`](migrations/008_add_asteroid_embeddings.sql)).
 - **Storage-budget-aware retention** — `prune` deletes `approaches`/`etl_events` rows past a configurable age (with a minimum-row floor so the dashboard is never empty), and the metrics widget tracks `pg_database_size` against a configurable budget with a warn/critical gauge ([`src/database/retention.rs`](src/database/retention.rs), [`src/cli/prune.rs`](src/cli/prune.rs)).
-- **Weekly Discord report** — `report` aggregates the trailing 7 days of approaches into a summary embed through the same idempotent Discord client used for individual alerts ([`src/cli/report.rs`](src/cli/report.rs)); the same summary is also served as an HTMX dashboard partial at `GET /dashboard/report` ([`src/api/handlers/dashboard.rs`](src/api/handlers/dashboard.rs) `refresh_weekly_report`).
-- **One batched `pipeline` command** — `extract → transform → load → prune → vectorize → report` (report Sundays only, or `--force-report`) runs in a single process, so a compute-metered database that scales to zero wakes once per scheduled run instead of once per stage ([`src/cli/pipeline.rs`](src/cli/pipeline.rs)).
+- **Weekly Discord report** — `report` aggregates the trailing 7 days of approaches into a Discord message (Components V2, same look as the alerts) that shows the count per hazard class and the closest, fastest and largest approach, sent through the same Discord client used for individual alerts ([`src/cli/report.rs`](src/cli/report.rs)); the same summary is also served as an HTMX dashboard partial at `GET /dashboard/report` ([`src/api/handlers/dashboard.rs`](src/api/handlers/dashboard.rs) `refresh_weekly_report`).
+- **One batched `pipeline` command** — `extract → transform → load → sentry → orbits → prune → vectorize → alert → report` (report Sundays only, or `--force-report`) runs in a single process, so a compute-metered database that scales to zero wakes once per scheduled run instead of once per stage ([`src/cli/pipeline.rs`](src/cli/pipeline.rs)).
 
 **Build, config & release engineering.**
 
@@ -168,6 +176,7 @@ erDiagram
         bool is_sentry_object
         int2 torino_scale "from JPL Sentry API"
         float8 palermo_scale "from JPL Sentry API"
+        float8 impact_probability "from JPL Sentry API (ip)"
         timestamptz sentry_checked_at "staleness marker for `sentry` command"
         text nasa_jpl_url
         timestamptz created_at
@@ -324,6 +333,7 @@ Fields without a `#[serde(default)]` in the corresponding config struct are **re
 | `SERVICE__DISCORD__WEBHOOK_URL` | Yes (may be empty) | Webhook URL; an empty string makes `DiscordClient::send_alert` a no-op rather than an error |
 | `SERVICE__DISCORD__TIMEOUT_SECONDS` | Yes | Webhook request timeout |
 | `SERVICE__DISCORD__MAX_RETRIES` | Yes | Webhook retry count |
+| `SERVICE__DISCORD__SENTINEL_BASE_URL` | No (defaults to `https://rustroid-sentinel.onrender.com`) | Public address of this dashboard, used for links, buttons and the avatar in alerts and the weekly report. Set it on staging or local runs. A value that is not an `http(s)` URL is logged and replaced by the default |
 
 **Outbound HTTP client** (`SERVICE__HTTP__…`)
 
@@ -443,7 +453,7 @@ Service identity fields (`name`, `env`, `host`, `port`, `log_level`) are also ov
 
    `api`, `alerting`, `metrics`, and `etl` are all default Cargo features, so a plain `cargo run` builds everything. Migrations run automatically on startup ([`src/database/mod.rs`](src/database/mod.rs) `run_migrations`). The server listens on `http://localhost:8000` by default (`config/config.toml`).
 
-   To run migrations manually instead: `sqlx migrate run --database-url $SERVICE__DATABASE__URL` (requires `sqlx-cli`, in `[dev-dependencies]`).
+   To run migrations manually instead: `sqlx migrate run --database-url $SERVICE__DATABASE__URL` (requires `sqlx-cli`: `cargo install sqlx-cli --no-default-features --features postgres,rustls`).
 
 4. **Build the frontend CSS** (required — the dashboard serves the compiled `static/css/dist.css`, not `input.css`, and it isn't checked in)
 
@@ -478,7 +488,7 @@ The image entrypoint is `rustroid-sentinel serve`; override the CMD to run ETL s
 ```bash
 cargo run --example api_client    # hits a running server's /api endpoints
 cargo run --example basic_etl     # shells out through extract -> transform -> load
-cargo run --example custom_alert  # sends one Discord embed using your configured webhook
+cargo run --example custom_alert  # sends one Discord alert using your configured webhook
 ```
 
 ## 🛠 CLI Commands
@@ -488,13 +498,13 @@ cargo run --example custom_alert  # sends one Discord embed using your configure
 | `rustroid-sentinel extract [-s START] [-e END] [-o DIR] [-b BATCH_SIZE] [-f] [--dry-run]` | — | Fetches NEO data from NASA in date-range batches, writes raw JSON to `data/raw/` |
 | `rustroid-sentinel transform [-i DIR] [-o DIR] [-f] [--dry-run]` | — | Converts raw JSON into domain models with hazard classification, writes NDJSON to `data/transformed/` |
 | `rustroid-sentinel load [-i DIR] [-f] [--dry-run]` | — | Streams NDJSON into PostgreSQL via batched `UPSERT`s, tracked in `etl_events`; publishes newly-inserted Critical/High approaches to `internal_events_url` if configured (best-effort, never fails the run) |
-| `rustroid-sentinel alert` | `alerting` | Finds unalerted hazardous approaches and sends Discord embeds |
+| `rustroid-sentinel alert` | `alerting` | Finds unalerted hazardous approaches and sends Discord alerts |
 | `rustroid-sentinel prune [--dry-run]` | — | Deletes `approaches`/`etl_events` rows past the configured retention window (`etl.retention.*`), keeping the database under its storage budget |
 | `rustroid-sentinel sentry [--recompute]` | — | Checks `is_sentry_object` asteroids against JPL's Sentry API, stores real `torino_scale`/`palermo_scale`; `--recompute` ignores `sentry_checked_at` and re-checks everything |
 | `rustroid-sentinel orbits [--recompute]` | — | Fetches orbital elements/spectral class/albedo from JPL's SBDB API into `asteroid_orbits`; `--recompute` ignores `orbit_checked_at` and re-fetches everything |
 | `rustroid-sentinel vectorize` | — | Recomputes the 16-dim pgvector embedding for every asteroid and upserts it into `asteroid_embeddings` (pure computation, no staleness tracking — always full recompute) |
-| `rustroid-sentinel report [--dry-run]` | `alerting` | Aggregates the trailing 7 days of approaches into a Discord summary embed |
-| `rustroid-sentinel pipeline [--force-report] [--skip-report]` | `alerting` | Runs `extract → transform → load → alert → sentry → orbits → prune → vectorize → report` (report only on Sundays, unless `--force-report`; `--skip-report` omits it entirely) in one process, so one scheduled run wakes the database once instead of once per stage |
+| `rustroid-sentinel report [--dry-run]` | `alerting` | Aggregates the trailing 7 days of approaches into a Components V2 Discord summary message |
+| `rustroid-sentinel pipeline [--force-report] [--skip-report]` | `alerting` | Runs `extract → transform → load → sentry → orbits → prune → vectorize → alert → report` (report only on Sundays, unless `--force-report`; `--skip-report` omits it entirely) in one process, so one scheduled run wakes the database once instead of once per stage |
 | `rustroid-sentinel serve` | `api` | Runs migrations, then starts the Axum HTTP server |
 
 All eleven subcommands are defined in [`src/main.rs`](src/main.rs); `alert`, `report`, `pipeline` (feature `alerting`) and `serve` (feature `api`) are behind `#[cfg(feature = "...")]` and disappear from the binary if that feature is disabled at build time.
@@ -542,10 +552,11 @@ Defined in [`.gitlab-ci.yml`](.gitlab-ci.yml) and [`.gitlab/ci/`](.gitlab/ci/):
 | `quality` | `compilation-check` | Merge request | `cargo fetch && cargo check --workspace --all-targets --locked` |
 | `quality` | `formatting-check` | Merge request | `cargo fmt --all -- --check` then `cargo clippy --workspace --all-targets --locked -- -D warnings` |
 | `build` | `docker_build` | Push to default branch | `docker buildx build` with registry-backed layer cache, pushes `:latest` and `:$CI_COMMIT_SHORT_SHA` |
-| `run-etl-pipeline` | `etl_pipeline` | Scheduled pipeline | Runs `rustroid-sentinel pipeline --skip-report` (extract → transform → load → prune → vectorize) then `rustroid-sentinel alert`, inside the just-built image |
+| `run-etl-pipeline` | `etl_pipeline` | Scheduled pipeline | Runs `rustroid-sentinel pipeline --skip-report` (extract → transform → load → sentry → orbits → prune → vectorize → alert), inside the just-built image |
+| `run-enrichment-sweep` | `enrichment_sweep` | Scheduled pipeline, `$PIPELINE_SCHEDULE_TYPE == "enrichment-sweep"` | Runs `rustroid-sentinel sentry` then `orbits` (both always run; the job fails if either does) to refresh stale rows, late Sentry flags and earlier failed lookups. Sends no alerts |
 | `run-weekly-report` | `weekly_report` | Scheduled pipeline, `$PIPELINE_SCHEDULE_TYPE == "weekly-report"` | Runs `rustroid-sentinel report`, inside the just-built image |
 
-Both scheduled jobs gate on `$CI_PIPELINE_SOURCE == "schedule"`; `weekly_report` additionally requires a `PIPELINE_SCHEDULE_TYPE=weekly-report` CI/CD variable so it only fires from its own GitLab Pipeline Schedule (e.g. weekly, Sundays) and not the ETL schedule. Both **GitLab Pipeline Schedules must be created in the GitLab UI** (Settings → CI/CD → Pipeline Schedules) — cron cadence and the `PIPELINE_SCHEDULE_TYPE` variable live there, not in this repo. `--skip-report` on the ETL job keeps `pipeline`'s own Sunday auto-report from double-sending now that the report has its own dedicated schedule.
+All scheduled jobs gate on `$CI_PIPELINE_SOURCE == "schedule"`; `weekly_report` and `enrichment_sweep` additionally require `PIPELINE_SCHEDULE_TYPE=weekly-report` or `PIPELINE_SCHEDULE_TYPE=enrichment-sweep` so each only fires from its own GitLab Pipeline Schedule (weekly report on Sundays, enrichment sweep weekly on a different day, e.g. Wednesday), and `etl_pipeline` skips both types. All **GitLab Pipeline Schedules must be created in the GitLab UI** (Settings → CI/CD → Pipeline Schedules) — cron cadence and the `PIPELINE_SCHEDULE_TYPE` variable live there, not in this repo. `--skip-report` on the ETL job keeps `pipeline`'s own Sunday auto-report from double-sending now that the report has its own dedicated schedule.
 
 `cargo test` is **not** currently run as a CI stage — tests are run locally / via `.pre-commit-config.yaml` hooks, which also run `cargo fmt`, `cargo clippy --all-features -- -D warnings`, and `cargo check --release` before each commit.
 
@@ -554,10 +565,10 @@ Both scheduled jobs gate on `$CI_PIPELINE_SOURCE == "schedule"`; `weekly_report`
 Test dependencies actually exercised in the test suite:
 
 - **`wiremock`** — mocks the NASA NeoWs HTTP API for both unit tests ([`src/nasa/asteroid_neows/api.rs`](src/nasa/asteroid_neows/api.rs)) and the end-to-end pipeline test ([`tests/e2e/full_pipeline.rs`](tests/e2e/full_pipeline.rs)).
-- **`bollard`** — spins up a disposable `postgres:17-alpine` Docker container per integration test run for isolated database testing ([`tests/common/database.rs`](tests/common/database.rs)); chosen specifically over `testcontainers` due to a transitive RUSTSEC advisory (see the comment in [`Cargo.toml`](Cargo.toml)).
+- **`bollard`** — spins up a disposable `pgvector/pgvector:pg17` Docker container per integration test run for isolated database testing ([`tests/common/database.rs`](tests/common/database.rs)); chosen specifically over `testcontainers` due to a transitive RUSTSEC advisory (see the comment in [`Cargo.toml`](Cargo.toml)).
 - Standard `#[tokio::test]` / `#[test]` unit tests are colocated with the code they cover throughout `src/`.
 
-`mockall`, `proptest`, `insta`, and `assert-json-diff` are declared in `[dev-dependencies]` but are not currently used by any test.
+All dependency versions are declared once under `[workspace.dependencies]` in [`Cargo.toml`](Cargo.toml); the package inherits them with `workspace = true`.
 
 ```bash
 # Run all tests
