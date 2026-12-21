@@ -73,7 +73,7 @@ pub struct SbdbPhysParam {
 impl SbdbOrbit {
     /// Looks up an orbital element by its SBDB short name (e.g. `"e"`,
     /// `"a"`, `"i"`, `"om"`, `"w"`, `"ma"`, `"per"`) and parses it as `f64`.
-    /// Missing or unparseable elements map to `None` rather than failing the
+    /// Missing or unparsable elements map to `None` rather than failing the
     /// whole lookup — SBDB's element set isn't guaranteed complete for every
     /// object (e.g. some poorly-observed objects lack a period fit).
     pub fn element_f64(&self, name: &str) -> Option<f64> {

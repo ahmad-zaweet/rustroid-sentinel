@@ -22,9 +22,9 @@
 //! async fn main() -> anyhow::Result<()> {
 //!     // Load configuration from config/config.toml and environment variables
 //!     let config = RustroidSentinelConfig::new()?;
-//!     
+//!
 //!     println!("Initializing {} v{}", config.service.name, config.service.version);
-//!     
+//!
 //!     // Application logic goes here...
 //!     Ok(())
 //! }

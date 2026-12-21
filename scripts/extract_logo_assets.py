@@ -28,7 +28,7 @@ def main():
     # The height is 2284. The planet glyph with its rings fits comfortably within ~1305x1305 centered square
     crop_size = int(h / 1.75)  # approx 1305px
     cx, cy = w // 2, h // 2
-    
+
     left = cx - crop_size // 2
     top = cy - crop_size // 2
     right = left + crop_size
@@ -68,4 +68,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

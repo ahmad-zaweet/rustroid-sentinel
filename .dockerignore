@@ -14,6 +14,10 @@
 # Build artifacts (regenerated in container)
 .cargo
 target
+node_modules
+
+# Local-only config
+config/*local.toml
 
 # Documentation
 docs
@@ -22,9 +26,11 @@ docs
 # CI/CD (not needed in runtime image)
 .gitlab
 .gitlab-ci.yml
-.pre-commit-config.yaml
+prek.toml
+committed.toml
+_typos.toml
+.taplo.toml
 deny.toml
-render.yaml
 
 # Development files
 Dockerfile

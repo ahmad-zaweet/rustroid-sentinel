@@ -1,8 +1,6 @@
 weekly_report:
-  stage: run-weekly-report
-  image:
-    name: $CI_REGISTRY_IMAGE:latest
-    entrypoint: [""]
+  stage: scheduled
+  extends: .sentinel-image
 
   script:
     - set -e

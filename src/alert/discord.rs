@@ -1,9 +1,9 @@
 //! # Discord Alert Integration
 //!
 //! A Discord webhook client. Approach alerts are Components V2 messages that
-//! [`build_approach_message`] builds and this client posts with `reqwest`
-//! (serenity 0.12 has no Components V2 support). The weekly report is a
-//! Components V2 message too, built by [`build_weekly_report_message`].
+//! [`build_approach_message`] builds and this client posts with `reqwest`.
+//! The weekly report is a Components V2 message too, built by
+//! [`build_weekly_report_message`].
 //!
 //! ## Features
 //!
@@ -85,7 +85,7 @@ pub(crate) fn format_commas(num: f64) -> String {
 /// This client posts Components V2 messages to a configured Discord webhook URL.
 #[derive(Clone)]
 pub struct DiscordClient {
-    /// Posts every message. Serenity 0.12 cannot send Components V2.
+    /// Posts every message.
     http_client: reqwest::Client,
     config: DiscordConfig,
     /// The configured dashboard address without a trailing slash, or the

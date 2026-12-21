@@ -6,7 +6,7 @@ internal_events_url = "http://localhost:8080/internal/events"
 
 [server.cache]
 enabled = true
-stats_ttl_secs = 72000 
+stats_ttl_secs = 72000
 velocity_ttl_secs = 72000
 approaches_ttl_secs = 72000
 etl_runs_ttl_secs = 72000

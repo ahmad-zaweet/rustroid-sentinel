@@ -41,7 +41,7 @@ pub struct SentrySummary {
 }
 
 /// Deserializes a Sentry numeric-as-string field into `Option<f64>`.
-/// Missing, `null`, and unparseable values all map to `None` rather than
+/// Missing, `null`, and unparsable values all map to `None` rather than
 /// failing the whole response — Sentry's own fields are inconsistently
 /// populated (e.g. `diameter` is often absent).
 fn de_opt_f64_from_str<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>

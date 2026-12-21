@@ -2,14 +2,13 @@
 <!--  -->
 # Rustroid Sentinel
 
-![Rust](https://img.shields.io/badge/rust-1.95%2B-%23CE422B.svg?style=for-the-badge&logo=rust&logoColor=white)
+![Rust](https://img.shields.io/badge/rust-1.100%2B-%23CE422B.svg?style=for-the-badge&logo=rust&logoColor=white)
 ![Axum](https://img.shields.io/badge/axum-0.8%2B-%23E0234E.svg?style=for-the-badge)
 ![Tokio](https://img.shields.io/badge/tokio-1.54%2B-%23007ACC.svg?style=for-the-badge&logo=tokio&logoColor=white)
 ![SQLx](https://img.shields.io/badge/sqlx-0.9%2B-%23000000.svg?style=for-the-badge)
 ![Postgres](https://img.shields.io/badge/postgres-17%2B-%23316192.svg?style=for-the-badge&logo=postgresql&logoColor=white)
 ![pgvector](https://img.shields.io/badge/pgvector-extension-%23336791.svg?style=for-the-badge)
 ![Moka](https://img.shields.io/badge/moka-0.12%2B-%23F5A623.svg?style=for-the-badge)
-![Serenity](https://img.shields.io/badge/serenity-0.12%2B-%235865F2.svg?style=for-the-badge)
 ![Askama](https://img.shields.io/badge/askama-0.16%2B-%23B7410E.svg?style=for-the-badge)
 ![HTMX](https://img.shields.io/badge/htmx-2.0%2B-%233366CC.svg?style=for-the-badge&logo=htmx&logoColor=white)
 ![Tailwind CSS](https://img.shields.io/badge/tailwindcss-4.3%2B-%2306B6D4.svg?style=for-the-badge&logo=tailwindcss&logoColor=white)
@@ -55,7 +54,7 @@
 
 Rustroid Sentinel is a Rust/Tokio platform that turns NASA's raw near-Earth-object feed into a queryable, alertable, self-governing asteroid intelligence system: it ingests NEO approach data idempotently, enriches every catalog object with real JPL impact-risk and orbital data, serves it through an Axum API and HTMX dashboard (including a live SSE hazard stream and pgvector similarity search), and keeps its own database, compute, and alert volume bounded without a human watching it. It's built the way a system that has to run unattended on a metered, size-capped database has to be built — every write is safe to retry, every external dependency degrades instead of taking the system down with it, and every secret is structurally incapable of ending up in a log line. None of that is incidental scaffolding around a simple fetch-and-alert script; it *is* the engineering.
 
-**Tech stack:** Rust (Tokio, Axum, SQLx), PostgreSQL 17 (+ `pgvector`, `pg_trgm`), `moka` in-memory TTL caching, Askama + HTMX (server-rendered, no SPA framework) with a basecoat-ui + Tailwind CLI frontend build, Serenity-style Discord webhooks, Prometheus + OpenTelemetry/OTLP, Docker (`cargo-chef` multi-stage build), GitLab CI.
+**Tech stack:** Rust (Tokio, Axum, SQLx), PostgreSQL 17 (+ `pgvector`, `pg_trgm`), `moka` in-memory TTL caching, Askama + HTMX (server-rendered, no SPA framework) with a basecoat-ui + Tailwind CLI frontend build, Discord webhooks (Components V2), Prometheus + OpenTelemetry/OTLP, Docker (`cargo-chef` multi-stage build), GitLab CI.
 
 ## 💬 Discord Community
 
@@ -117,12 +116,12 @@ Grouped by what each cluster of decisions actually buys, not by which module it 
 
 **Build, config & release engineering.**
 
-- **Compile-time feature isolation** — `api`, `alerting`, `metrics`, and `etl` are Cargo features gating entire modules and CLI subcommands (`#[cfg(feature = "...")]`), so a metrics-only or alerting-only binary builds without pulling in Axum or Serenity — four independently-buildable binaries from one codebase ([`src/lib.rs`](src/lib.rs), [`src/main.rs`](src/main.rs)). A fifth, `cache` (`dep:moka`), is implied by `api` but can be toggled on its own — building `api` without it falls back to querying the repository directly on every call.
+- **Compile-time feature isolation** — `api`, `alerting`, `metrics`, and `etl` are Cargo features gating entire modules and CLI subcommands (`#[cfg(feature = "...")]`), so a metrics-only or alerting-only binary builds without pulling in Axum — four independently-buildable binaries from one codebase ([`src/lib.rs`](src/lib.rs), [`src/main.rs`](src/main.rs)). A fifth, `cache` (`dep:moka`), is implied by `api` but can be toggled on its own — building `api` without it falls back to querying the repository directly on every call.
 - **Layered configuration** — `config/config.toml` (optional base) → `config/{RUN_ENV}.toml` (required) → `SERVICE__`-prefixed environment variables, merged with typed deserialization errors rather than silently falling back on a malformed value ([`src/settings.rs`](src/settings.rs)).
 - **Graceful shutdown** — `tokio::select!` over `SIGINT`/`SIGTERM` with `axum::serve(...).with_graceful_shutdown(...)`; if signal-handler installation itself fails, it logs and blocks forever rather than silently exiting mid-request ([`src/server/shutdown.rs`](src/server/shutdown.rs)). A `tokio::sync::watch` channel on `AppState.shutdown` is fanned out to the SSE hazard stream, which `select!`s on `shutdown.changed()` so an otherwise-infinite stream ends immediately instead of leaving graceful shutdown waiting on a client that never disconnects ([`src/api/handlers/hazard_events_sse.rs`](src/api/handlers/hazard_events_sse.rs)).
 - **Multi-stage, layer-cached Docker build** — `cargo-chef` separates the dependency-compile layer from the source-compile layer so a source-only change doesn't re-download and re-compile every dependency; runtime stage is a minimal Alpine image running as a non-root `sentinel` user with a container-level `HEALTHCHECK` hitting `/api/health` ([`Dockerfile`](Dockerfile)).
 - **basecoat-ui + Tailwind CLI frontend build** — the dashboard compiles Tailwind via `@tailwindcss/cli` (`static/css/input.css` → `dist.css`) instead of a CDN `<script>` tag, adopts basecoat-ui's shadcn-style component classes on top of the existing Askama + HTMX server-rendered stack (no SPA framework), and uses the real Rustroid Sentinel logo mark across header, favicon, and welcome banner instead of a generic icon placeholder ([`package.json`](package.json), [`templates/base.html`](templates/base.html)).
-- **Tests are real, not yet CI-gated** — `wiremock` mocks the NASA API, `bollard` spins up disposable Postgres containers for integration tests, and `cargo-deny` enforces license/advisory policy — all three run locally and via `.pre-commit-config.yaml`, but none is currently a required GitLab CI check yet; that's a known, deliberate gap, not an oversight (see [Testing](#-testing) and [`deny.toml`](deny.toml)).
+- **Tests are real, but not CI-gated** — `wiremock` mocks the NASA API, `bollard` spins up disposable Postgres containers for integration tests, and `cargo-deny` enforces license/advisory policy. `cargo-deny` runs in the merge request `deny` job. The tests run locally and through the `prek.toml` pre-push hook, because the Docker-in-Docker service on the CI runner did not work for them (see [Testing](#-testing) and [`deny.toml`](deny.toml)).
 
 ## 🏗 Architecture
 
@@ -294,7 +293,7 @@ rustroid-sentinel/
 ├── .gitlab/ci/                  # Split CI job definitions included by .gitlab-ci.yml (quality, docker build, ETL pipeline, weekly report)
 ├── Dockerfile                   # cargo-chef multi-stage build -> Alpine runtime
 ├── docker-compose.yml           # App + Postgres for local Docker Compose runs
-├── deny.toml                    # cargo-deny license/advisory policy (run manually; not yet wired into CI)
+├── deny.toml                    # cargo-deny license/advisory policy (CI `deny` job)
 ├── package.json                 # Frontend build pipeline: @tailwindcss/cli build:css / watch:css scripts
 └── .env.example                 # Environment variable scaffolding
 ```
@@ -422,7 +421,7 @@ Service identity fields (`name`, `env`, `host`, `port`, `log_level`) are also ov
 
 | Tool | Purpose | Recommended Version |
 | --- | --- | --- |
-| `Rust` | Systems programming language | `1.95+` (edition 2024) |
+| `Rust` | Systems programming language | `1.100+` (edition 2024) |
 | `Cargo` | Rust package manager | latest |
 | `git` | Version control | latest |
 | `Docker` | Containerization platform (optional) | latest |
@@ -523,7 +522,7 @@ All eleven subcommands are defined in [`src/main.rs`](src/main.rs); `alert`, `re
 | Redirect limit | `reqwest` client config ([`api/client.rs`](src/api/client.rs)) | Max 5 redirects followed |
 | Secret redaction | Manual `Debug` impls ([`settings.rs`](src/settings.rs)) | DB URL, NASA key, Discord webhook, Prometheus/Grafana tokens never appear in logs |
 | Request timeout | `TimeoutLayer` ([`router.rs`](src/server/router.rs)) | `request_timeout_seconds` → `504 Gateway Timeout` |
-| Dependency policy | [`deny.toml`](deny.toml) | Denies GPL/AGPL licenses and known-insecure crates (e.g. `openssl`); run via `cargo deny check` — not currently a CI gate |
+| Dependency policy | [`deny.toml`](deny.toml) | Denies GPL/AGPL licenses and known-insecure crates (e.g. `openssl`); run via `cargo deny check` and the CI `deny` job |
 
 ## ❤️ Health Checks
 
@@ -549,16 +548,16 @@ Defined in [`.gitlab-ci.yml`](.gitlab-ci.yml) and [`.gitlab/ci/`](.gitlab/ci/):
 
 | Stage | Job | Trigger | What runs |
 | --- | --- | --- | --- |
-| `quality` | `compilation-check` | Merge request | `cargo fetch && cargo check --workspace --all-targets --locked` |
-| `quality` | `formatting-check` | Merge request | `cargo fmt --all -- --check` then `cargo clippy --workspace --all-targets --locked -- -D warnings` |
-| `build` | `docker_build` | Push to default branch | `docker buildx build` with registry-backed layer cache, pushes `:latest` and `:$CI_COMMIT_SHORT_SHA` |
-| `run-etl-pipeline` | `etl_pipeline` | Scheduled pipeline | Runs `rustroid-sentinel pipeline --skip-report` (extract → transform → load → sentry → orbits → prune → vectorize → alert), inside the just-built image |
-| `run-enrichment-sweep` | `enrichment_sweep` | Scheduled pipeline, `$PIPELINE_SCHEDULE_TYPE == "enrichment-sweep"` | Runs `rustroid-sentinel sentry` then `orbits` (both always run; the job fails if either does) to refresh stale rows, late Sentry flags and earlier failed lookups. Sends no alerts |
-| `run-weekly-report` | `weekly_report` | Scheduled pipeline, `$PIPELINE_SCHEDULE_TYPE == "weekly-report"` | Runs `rustroid-sentinel report`, inside the just-built image |
+| `quality` | `fmt` | Merge request | `cargo fmt --all -- --check` |
+| `quality` | `clippy` | Merge request | `cargo clippy --workspace --all-targets --locked -- -D warnings` (clippy compiles every target, so no separate `cargo check` job) |
+| `quality` | `deny` | Merge request | `cargo-deny check` against [`deny.toml`](deny.toml) |
+| `build` | `docker_build` | Push to default branch | `docker buildx build` with registry-backed layer cache, provenance and SBOM. Pushes `:$CI_COMMIT_SHORT_SHA`, smoke-tests it with `--version`, then moves `:latest` |
+| `scheduled` | `etl_pipeline` | Scheduled pipeline | Runs `rustroid-sentinel pipeline --skip-report` (extract → transform → load → sentry → orbits → prune → vectorize → alert), inside the just-built image |
+| `scheduled` | `weekly_report` | Scheduled pipeline, `$PIPELINE_SCHEDULE_TYPE == "weekly-report"` | Runs `rustroid-sentinel report`, inside the just-built image |
 
-All scheduled jobs gate on `$CI_PIPELINE_SOURCE == "schedule"`; `weekly_report` and `enrichment_sweep` additionally require `PIPELINE_SCHEDULE_TYPE=weekly-report` or `PIPELINE_SCHEDULE_TYPE=enrichment-sweep` so each only fires from its own GitLab Pipeline Schedule (weekly report on Sundays, enrichment sweep weekly on a different day, e.g. Wednesday), and `etl_pipeline` skips both types. All **GitLab Pipeline Schedules must be created in the GitLab UI** (Settings → CI/CD → Pipeline Schedules) — cron cadence and the `PIPELINE_SCHEDULE_TYPE` variable live there, not in this repo. `--skip-report` on the ETL job keeps `pipeline`'s own Sunday auto-report from double-sending now that the report has its own dedicated schedule.
+All scheduled jobs gate on `$CI_PIPELINE_SOURCE == "schedule"`; `weekly_report` additionally requires `PIPELINE_SCHEDULE_TYPE=weekly-report` so it only fires from its own GitLab Pipeline Schedule (Sundays), and `etl_pipeline` requires `PIPELINE_SCHEDULE_TYPE=etl`. All **GitLab Pipeline Schedules must be created in the GitLab UI** (Settings → CI/CD → Pipeline Schedules) — cron cadence and the `PIPELINE_SCHEDULE_TYPE` variable live there, not in this repo. `--skip-report` on the ETL job keeps `pipeline`'s own Sunday auto-report from double-sending now that the report has its own dedicated schedule.
 
-`cargo test` is **not** currently run as a CI stage — tests are run locally / via `.pre-commit-config.yaml` hooks, which also run `cargo fmt`, `cargo clippy --all-features -- -D warnings`, and `cargo check --release` before each commit.
+Merge requests run `fmt`, `clippy` and `deny`. Tests are not run in CI. Locally, `prek.toml` hooks run `cargo fmt --check`, `typos`, `taplo`, `gitleaks` and file checks on commit. Pushes run `cargo clippy -- -D warnings`, `cargo nextest`, `cargo deny` and `cargo shear`.
 
 ## 🧪 Testing
 
@@ -607,5 +606,4 @@ This project is licensed under the **GNU General Public License v3.0**. See the 
 - [Axum](https://github.com/tokio-rs/axum) - Ergonomic web framework built with Tokio.
 - [SQLx](https://github.com/launchbadge/sqlx) - Async Rust SQL toolkit with compile-time checked queries.
 - [OpenTelemetry](https://opentelemetry.io/) - Standardization for high-quality, ubiquitous, and portable telemetry.
-- [Serenity](https://github.com/serenity-rs/serenity) - A Rust library for the Discord API.
 - [NASA Open APIs](https://api.nasa.gov/) - NeoWs API powers the NEO data for this platform.

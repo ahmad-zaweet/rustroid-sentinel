@@ -1,19 +1,21 @@
 [graph]
 targets = [
     { triple = "x86_64-unknown-linux-gnu" },
+    { triple = "x86_64-unknown-linux-musl" },
     { triple = "x86_64-apple-darwin" },
     { triple = "aarch64-apple-darwin" },
 ]
 
 [advisories]
-vulnerability = "deny"
-unmaintained = "warn"
+unmaintained = "workspace"
 yanked = "warn"
-notice = "warn"
 ignore = [
     # RUSTSEC-2023-0071: rsa crate Marvin Attack
     # Only affects MySQL connections, we use PostgreSQL
     "RUSTSEC-2023-0071",
+    # RUSTSEC-2026-0543: chrono is unmaintained. No fix exists and chrono is
+    # used across the crate. Revisit when moving to jiff or time.
+    "RUSTSEC-2026-0543",
 ]
 
 [bans]
@@ -34,19 +36,17 @@ allow = [
     "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",
+    "Unicode-3.0",
     "Unicode-DFS-2016",
     "MPL-2.0",
     "CC0-1.0",
-]
-deny = [
-    "GPL-2.0",
-    "GPL-3.0",
-    "AGPL-3.0",
+    "Zlib",
+    "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.8
-allow-osi-fsf-free = "neither"
-copyleft = "deny"
-unlicensed = "deny"
+
+# The project itself is GPL-3.0-or-later (see LICENSE). Allow it for this crate only.
+exceptions = [{ crate = "rustroid-sentinel", allow = ["GPL-3.0-or-later"] }]
 
 [sources]
 unknown-registry = "deny"

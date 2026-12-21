@@ -30,7 +30,6 @@ min_connections = 2
 connect_timeout_seconds = 60
 
 
-
 [nasa]
 # API Key (overridden in runtime by .env)
 api_key = "..."

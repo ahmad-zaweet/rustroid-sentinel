@@ -14,6 +14,7 @@ categories = [
 ]
 repository = "https://gitlab.com/AhmadZaweet/rustroid-sentinel"
 edition = "2024"
+rust-version = "1.100"
 
 [workspace.lints.clippy]
 too_many_lines = "warn"
@@ -81,7 +82,6 @@ config = { version = "0.15.*", default-features = false, features = ["toml"] }
 serde = { version = "1.0.*", features = ["derive"] }
 serde_json = "1.0.*"
 base64 = "0.23.*"
-bytes = "1"
 
 # Date/Time
 chrono = { version = "0.4.*", features = ["serde"] }
@@ -122,13 +122,6 @@ thiserror = "2.0.*"
 # CLI
 clap = { version = "4.6.*", features = ["derive", "env"] }
 prettytable-rs = "0.10.*"
-serenity = { version = "0.12.*", default-features = false, features = [
-    "rustls_backend",
-    "gateway",
-    "model",
-    "client",
-    "http",
-] }
 askama = "0.16.*"
 twilight-model = "0.18.*"
 dotenvy = "0.15.*"
@@ -150,8 +143,9 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 repository.workspace = true
-version = "2.4.0"
+version = "2.4.1"
 edition.workspace = true
+rust-version.workspace = true
 
 [lints]
 workspace = true
@@ -188,7 +182,6 @@ config = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 base64 = { workspace = true }
-bytes = { workspace = true }
 
 # Date/Time
 chrono = { workspace = true }
@@ -218,7 +211,6 @@ thiserror = { workspace = true }
 # CLI
 clap = { workspace = true }
 prettytable-rs = { workspace = true }
-serenity = { workspace = true, optional = true }
 twilight-model = { workspace = true, optional = true }
 askama = { workspace = true, optional = true }
 dotenvy = { workspace = true }
@@ -238,7 +230,7 @@ api = [
     "cache",
 ]
 cache = ["dep:moka"]
-alerting = ["dep:serenity", "dep:twilight-model"]
+alerting = ["dep:twilight-model"]
 metrics = [
     "dep:prometheus",
     "dep:opentelemetry",

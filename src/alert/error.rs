@@ -9,10 +9,6 @@ use thiserror::Error;
 /// Errors that can occur during alert operations.
 #[derive(Error, Debug)]
 pub enum AlertError {
-    /// Failed to send Discord notification.
-    #[error("failed to send Discord alert: {0}")]
-    DiscordNotification(#[from] serenity::Error),
-
     /// Discord webhook URL is missing or invalid.
     #[error("Discord webhook URL is not configured")]
     DiscordWebhookNotConfigured,
@@ -64,15 +60,10 @@ impl AlertError {
     ///
     /// Network errors, rate limits, and service unavailability are considered retryable.
     pub fn is_retryable(&self) -> bool {
-        match self {
-            Self::DiscordNotification(e) => {
-                // Serenity errors don't have structured retry info,
-                // so we check for common retryable conditions
-                matches!(e, serenity::Error::Http(_))
-            }
-            Self::RateLimited { .. } | Self::ServiceUnavailable(_) | Self::TaskFailed(_) => true,
-            _ => false,
-        }
+        matches!(
+            self,
+            Self::RateLimited { .. } | Self::ServiceUnavailable(_) | Self::TaskFailed(_)
+        )
     }
 
     /// Returns true if the error is a configuration error.

@@ -8,12 +8,22 @@ use bollard::{
     Docker,
     models::{ContainerCreateBody, HostConfig},
     query_parameters::{
-        CreateContainerOptionsBuilder, RemoveContainerOptionsBuilder, StartContainerOptions,
+        CreateContainerOptionsBuilder, CreateImageOptionsBuilder, InspectImageOptions,
+        RemoveContainerOptionsBuilder, StartContainerOptions,
     },
 };
+use futures_util::TryStreamExt;
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::collections::HashMap;
 use std::time::Duration;
+use tokio::sync::OnceCell;
+
+/// Image repository and tag of the Postgres container the tests start.
+const POSTGRES_IMAGE_REPOSITORY: &str = "pgvector/pgvector";
+const POSTGRES_IMAGE_TAG: &str = "pg17";
+
+/// Makes concurrent tests share one image pull.
+static POSTGRES_IMAGE_PULL: OnceCell<()> = OnceCell::const_new();
 
 /// How long to wait for a fresh Postgres container to accept connections.
 const POSTGRES_READY_TIMEOUT: Duration = Duration::from_secs(120);
@@ -21,6 +31,32 @@ const POSTGRES_READY_TIMEOUT: Duration = Duration::from_secs(120);
 const POSTGRES_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Pause between connection attempts while waiting for Postgres.
 const POSTGRES_RETRY_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Pulls the Postgres image when the Docker daemon does not have it.
+///
+/// A fresh daemon, such as the Docker-in-Docker service in CI, starts empty,
+/// and creating a container from a missing image fails with a 404.
+async fn pull_postgres_image_if_missing(docker: &Docker) -> Result<()> {
+    let image_reference = format!("{POSTGRES_IMAGE_REPOSITORY}:{POSTGRES_IMAGE_TAG}");
+    if docker
+        .inspect_image(&image_reference, None::<InspectImageOptions>)
+        .await
+        .is_ok()
+    {
+        return Ok(());
+    }
+
+    let options = CreateImageOptionsBuilder::new()
+        .from_image(POSTGRES_IMAGE_REPOSITORY)
+        .tag(POSTGRES_IMAGE_TAG)
+        .build();
+    docker
+        .create_image(Some(options), None, None)
+        .try_collect::<Vec<_>>()
+        .await
+        .with_context(|| format!("failed to pull {image_reference}"))?;
+    Ok(())
+}
 
 /// Force-removes a container and its volumes, ignoring errors so cleanup never
 /// masks the test's own failure.
@@ -42,7 +78,10 @@ pub struct TestDatabase {
 impl TestDatabase {
     /// Creates a new test database instance.
     pub async fn new() -> Result<Self> {
-        let docker = Docker::connect_with_local_defaults()?;
+        let docker = Docker::connect_with_defaults()?;
+        POSTGRES_IMAGE_PULL
+            .get_or_try_init(|| pull_postgres_image_if_missing(&docker))
+            .await?;
 
         // Generate unique container name
         let container_name = format!("test-db-{}", uuid::Uuid::new_v4());
@@ -59,7 +98,7 @@ impl TestDatabase {
             .collect();
 
         let config = ContainerCreateBody {
-            image: Some("pgvector/pgvector:pg17".to_string()),
+            image: Some(format!("{POSTGRES_IMAGE_REPOSITORY}:{POSTGRES_IMAGE_TAG}")),
             env: Some(env_pairs),
             host_config: Some(HostConfig {
                 publish_all_ports: Some(true),

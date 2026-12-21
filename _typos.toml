@@ -1,0 +1,17 @@
+[files]
+extend-exclude = [
+    "Cargo.lock",
+    "package-lock.json",
+    "static/vendor/**",
+    "*.svg",
+    "*.min.js",
+    "*.min.css",
+    "tests/fixtures/**",
+]
+
+[default]
+# Asteroid designations such as "2018 BA" look like typos to the checker.
+extend-ignore-re = ['\b(19|20)\d{2} [A-Z]{1,2}\d{0,3}\b']
+
+[default.extend-words]
+rustroid = "rustroid"

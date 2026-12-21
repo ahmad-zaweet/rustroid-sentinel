@@ -1,31 +1,37 @@
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+
 variables:
-  RUST_VERSION: "1.95-alpine3.23"
-  DOCKER_VERSION: "29.4.3"
+  RUST_VERSION: "1.100-alpine3.24"
+  DOCKER_VERSION: "29.3.0"
   CARGO_HOME: $CI_PROJECT_DIR/.cargo
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
-
-
-cache:
-  key:
-    files:
-      - Cargo.lock
-      - Cargo.toml
-  paths:
-    - target
-    - .cargo/registry
-    - .cargo/git
 
 include:
   - local: ".gitlab/ci/code-quality.yml"
   - local: ".gitlab/ci/docker-build.yml"
   - local: ".gitlab/ci/etl-pipeline.yml"
-  - local: ".gitlab/ci/enrichment-sweep.yml"
   - local: ".gitlab/ci/weekly-report.yml"
+
+# Scheduled jobs run inside the image that docker_build pushed. They use the
+# config baked into that image, so they skip the git clone and the binary
+# and its config always match.
+.sentinel-image:
+  image:
+    name: $CI_REGISTRY_IMAGE:latest
+    entrypoint: [""]
+  variables:
+    GIT_STRATEGY: none
+  before_script:
+    - cd /app
 
 stages:
   - quality
   - build
-  - run-etl-pipeline
-  - run-enrichment-sweep
-  - run-weekly-report
+  - scheduled

@@ -1,0 +1,19 @@
+style = "conventional"
+subject_length = 50
+line_length = 72
+imperative_subject = true
+subject_capitalized = false
+merge_commit = false
+allowed_types = [
+    "fix",
+    "feat",
+    "chore",
+    "docs",
+    "style",
+    "refactor",
+    "perf",
+    "test",
+    "build",
+    "ci",
+    "revert",
+]

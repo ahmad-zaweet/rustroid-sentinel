@@ -3,21 +3,31 @@ docker_build:
     - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
   stage: build
-  image: docker:29.3.0-alpine3.23
+  image: docker:${DOCKER_VERSION}-cli
   services:
-    - name: docker:29.3.0-dind
+    - name: docker:${DOCKER_VERSION}-dind
       command: ["--tls=false"]
   variables:
     DOCKER_HOST: tcp://docker:2375
     DOCKER_TLS_CERTDIR: ""
+    SENTINEL_IMAGE: ${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}
   script:
-    - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
     - docker buildx create --use
+    - SENTINEL_VERSION=$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)
+    # The commit tag is pushed first. `latest` moves only after the smoke
+    # test passes, so a broken build never reaches the scheduled jobs.
     - |
       docker buildx build \
         --cache-from=type=registry,ref=${CI_REGISTRY_IMAGE}:cache \
-        --cache-to=type=registry,ref=${CI_REGISTRY_IMAGE}:cache,mode=max \
-        --tag ${CI_REGISTRY_IMAGE}:latest \
-        --tag ${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA} \
+        --cache-to=type=registry,ref=${CI_REGISTRY_IMAGE}:cache,mode=max,image-manifest=true,oci-mediatypes=true \
+        --provenance=mode=max \
+        --sbom=true \
+        --label org.opencontainers.image.source=${CI_PROJECT_URL} \
+        --label org.opencontainers.image.revision=${CI_COMMIT_SHA} \
+        --label org.opencontainers.image.version=${SENTINEL_VERSION} \
+        --tag ${SENTINEL_IMAGE} \
         --push \
         .
+    - docker run --rm ${SENTINEL_IMAGE} --version
+    - docker buildx imagetools create --tag ${CI_REGISTRY_IMAGE}:latest ${SENTINEL_IMAGE}

@@ -1,8 +1,6 @@
 etl_pipeline:
-  stage: run-etl-pipeline
-  image:
-    name: $CI_REGISTRY_IMAGE:latest
-    entrypoint: [""] 
+  stage: scheduled
+  extends: .sentinel-image
 
   script:
     - set -e
@@ -13,4 +11,4 @@ etl_pipeline:
   resource_group: etl-pipeline
 
   rules:
-    - if: $CI_PIPELINE_SOURCE == "schedule" && $PIPELINE_SCHEDULE_TYPE != "weekly-report" && $PIPELINE_SCHEDULE_TYPE != "enrichment-sweep"
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $PIPELINE_SCHEDULE_TYPE == "etl"

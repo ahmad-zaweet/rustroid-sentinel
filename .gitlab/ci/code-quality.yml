@@ -1,18 +1,55 @@
-image: rust:$RUST_VERSION
-
-compilation-check:
-  stage: quality
-  script:
-    - cargo fetch
-    - cargo check --workspace --all-targets --locked
+# Shared by the Rust jobs. A job that extends this installs only the
+# toolchain component it needs.
+.rust-base:
+  image: rust:$RUST_VERSION
+  interruptible: true
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
 
-formatting-check:
+# The key includes the protection state, so a merge request job never writes
+# the cache that a protected branch job restores.
+.cargo-cache:
+  cache:
+    key:
+      files:
+        - Cargo.lock
+      prefix: "$RUST_VERSION-protected-$CI_COMMIT_REF_PROTECTED"
+    paths:
+      - .cargo/registry/index
+      - .cargo/registry/cache
+      - .cargo/git/db
+      - target
+
+fmt:
+  extends: .rust-base
   stage: quality
+  before_script:
+    - rustup component add rustfmt
   script:
-    - rustup component add clippy rustfmt
     - cargo fmt --all -- --check
+
+# Clippy compiles every target, so a separate `cargo check` job would compile
+# the same code twice.
+clippy:
+  extends: [.rust-base, .cargo-cache]
+  stage: quality
+  before_script:
+    - rustup component add clippy
+  script:
     - cargo clippy --workspace --all-targets --locked -- -D warnings
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+
+# Licenses, advisories, bans and sources, as set in deny.toml. The job
+# downloads the release binary because `cargo install` takes minutes.
+deny:
+  extends: .rust-base
+  stage: quality
+  variables:
+    CARGO_DENY_VERSION: "0.22.3"
+  before_script:
+    # cargo-deny clones the RustSec advisory database with the git CLI.
+    - apk add --no-cache git
+    - >
+      wget -qO- "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+      | tar -xz --strip-components=1 -C /usr/local/bin "cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl/cargo-deny"
+  script:
+    - cargo-deny --locked check

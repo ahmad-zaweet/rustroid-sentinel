@@ -5,7 +5,7 @@ services:
       - "8000:8000"
     environment:
       - SERVICE__DATABASE__URL=postgres://postgres:password@rustroid-sentinel-db:5432/rustroid
-      - SERVICE_NASA__API_KEY=DEMO_KEY
+      - SERVICE__NASA__API_KEY=DEMO_KEY
       - RUN_ENV=development
     depends_on:
       rustroid-sentinel-db:
