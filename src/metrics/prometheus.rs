@@ -114,6 +114,7 @@ async fn fetch_prometheus_value(
     if !resp.status().is_success() {
         let status = resp.status();
         let error_body = resp.text().await.unwrap_or_else(|_| "N/A".to_string());
+        let error_body = crate::api::client::compact_response_body(&error_body);
         return Err(MetricsError::PrometheusQuery(format!(
             "Prometheus query failed ({}): {}",
             status, error_body

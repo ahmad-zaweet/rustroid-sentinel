@@ -136,8 +136,8 @@ async fn stage_sentry_enrichment(settings: &RustroidSentinelConfig, new_asteroid
         count = new_asteroid_ids.len(),
         "Pipeline stage 4/9: sentry-scale enrichment"
     );
-    if let Err(e) = sentry::execute_for_ids(settings.clone(), new_asteroid_ids).await {
-        warn!(error = %e, "pipeline: sentry enrichment stage failed, continuing");
+    if let Err(error) = sentry::execute_for_ids(settings.clone(), new_asteroid_ids).await {
+        warn!(error = %format_args!("{error:#}"), "pipeline: sentry enrichment stage failed, continuing");
     }
 }
 
@@ -147,8 +147,8 @@ async fn stage_orbit_enrichment(settings: &RustroidSentinelConfig, new_asteroid_
         count = new_asteroid_ids.len(),
         "Pipeline stage 5/9: orbit-elements enrichment"
     );
-    if let Err(e) = orbits::execute_for_ids(settings.clone(), new_asteroid_ids).await {
-        warn!(error = %e, "pipeline: orbit enrichment stage failed, continuing");
+    if let Err(error) = orbits::execute_for_ids(settings.clone(), new_asteroid_ids).await {
+        warn!(error = %format_args!("{error:#}"), "pipeline: orbit enrichment stage failed, continuing");
     }
 }
 

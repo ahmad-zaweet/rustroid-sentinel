@@ -101,24 +101,24 @@ async fn main() {
     match cli.command {
         Commands::Extract(args) => {
             info!("Running 'extract' command");
-            if let Err(e) = extract::execute(args, settings).await {
-                error!(error = %e, "Extraction failed");
+            if let Err(error) = extract::execute(args, settings).await {
+                error!(error = %format_args!("{error:#}"), "Extraction failed");
                 std::process::exit(1);
             }
             info!("Extraction completed successfully");
         }
         Commands::Transform(args) => {
             info!("Running 'transform' command");
-            if let Err(e) = transform::execute(args).await {
-                error!(error = %e, "Transformation failed");
+            if let Err(error) = transform::execute(args).await {
+                error!(error = %format_args!("{error:#}"), "Transformation failed");
                 std::process::exit(1);
             }
             info!("Transformation completed successfully");
         }
         Commands::Load(args) => {
             info!("Running 'load' command");
-            if let Err(e) = load::execute(args, settings).await {
-                error!(error = %e, "Load failed");
+            if let Err(error) = load::execute(args, settings).await {
+                error!(error = %format_args!("{error:#}"), "Load failed");
                 std::process::exit(1);
             }
             info!("Load completed successfully");
@@ -126,40 +126,40 @@ async fn main() {
         #[cfg(feature = "alerting")]
         Commands::Alert(args) => {
             info!("Running 'alert' command");
-            if let Err(e) = alert::execute(args, settings).await {
-                error!(error = %e, "Alert failed");
+            if let Err(error) = alert::execute(args, settings).await {
+                error!(error = %format_args!("{error:#}"), "Alert failed");
                 std::process::exit(1);
             }
             info!("Alert completed successfully");
         }
         Commands::Prune(args) => {
             info!("Running 'prune' command");
-            if let Err(e) = prune::execute(args, settings).await {
-                error!(error = %e, "Prune failed");
+            if let Err(error) = prune::execute(args, settings).await {
+                error!(error = %format_args!("{error:#}"), "Prune failed");
                 std::process::exit(1);
             }
             info!("Prune completed successfully");
         }
         Commands::Sentry(args) => {
             info!("Running 'sentry' command");
-            if let Err(e) = sentry::execute(args, settings).await {
-                error!(error = %e, "Sentry check failed");
+            if let Err(error) = sentry::execute(args, settings).await {
+                error!(error = %format_args!("{error:#}"), "Sentry check failed");
                 std::process::exit(1);
             }
             info!("Sentry check completed successfully");
         }
         Commands::Orbits(args) => {
             info!("Running 'orbits' command");
-            if let Err(e) = orbits::execute(args, settings).await {
-                error!(error = %e, "Orbit check failed");
+            if let Err(error) = orbits::execute(args, settings).await {
+                error!(error = %format_args!("{error:#}"), "Orbit check failed");
                 std::process::exit(1);
             }
             info!("Orbit check completed successfully");
         }
         Commands::Vectorize(args) => {
             info!("Running 'vectorize' command");
-            if let Err(e) = vectorize::execute(args, settings).await {
-                error!(error = %e, "Vectorize failed");
+            if let Err(error) = vectorize::execute(args, settings).await {
+                error!(error = %format_args!("{error:#}"), "Vectorize failed");
                 std::process::exit(1);
             }
             info!("Vectorize completed successfully");
@@ -167,8 +167,8 @@ async fn main() {
         #[cfg(feature = "alerting")]
         Commands::Report(args) => {
             info!("Running 'report' command");
-            if let Err(e) = report::execute(args, settings).await {
-                error!(error = %e, "Report failed");
+            if let Err(error) = report::execute(args, settings).await {
+                error!(error = %format_args!("{error:#}"), "Report failed");
                 std::process::exit(1);
             }
             info!("Report completed successfully");
@@ -176,8 +176,8 @@ async fn main() {
         #[cfg(feature = "alerting")]
         Commands::Pipeline(args) => {
             info!("Running 'pipeline' command");
-            if let Err(e) = pipeline::execute(args, settings).await {
-                error!(error = %e, "Pipeline failed");
+            if let Err(error) = pipeline::execute(args, settings).await {
+                error!(error = %format_args!("{error:#}"), "Pipeline failed");
                 std::process::exit(1);
             }
             info!("Pipeline completed successfully");

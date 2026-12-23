@@ -4,7 +4,7 @@
 //! which — unlike NeoWs — requires no API key and exposes no rate-limit
 //! headers to react to.
 
-use crate::api::client::SharedHttpClient;
+use crate::api::client::{SharedHttpClient, compact_response_body};
 use crate::nasa::error::NasaApiError;
 use crate::nasa::jpl_sentry::responses::{SentryLookupResponse, SentrySummary};
 use crate::settings::JplSentryConfig;
@@ -51,7 +51,8 @@ impl JplSentryApi {
             let error_body = response
                 .text()
                 .await
-                .map_err(|e| NasaApiError::HttpRequest(e.into()))?;
+                .map_err(reqwest_middleware::Error::from)?;
+            let error_body = compact_response_body(&error_body);
             error!(
                 status = %status,
                 spk_id = %spk_id,

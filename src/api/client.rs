@@ -135,3 +135,31 @@ impl SharedHttpClient {
         }
     }
 }
+
+/// Longest response body, in characters, that a log line or error keeps.
+const LOGGED_BODY_MAX_CHARS: usize = 300;
+
+/// Returns an HTTP response body as one bounded line, so an HTML error page
+/// does not spread one log event over many lines.
+pub(crate) fn compact_response_body(body: &str) -> String {
+    let single_line = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    match single_line.char_indices().nth(LOGGED_BODY_MAX_CHARS) {
+        Some((cut_byte_index, _)) => format!("{}...", &single_line[..cut_byte_index]),
+        None => single_line,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_response_body_returns_one_bounded_line() {
+        let long_body = format!("<html>\r\n\t{}", "é".repeat(LOGGED_BODY_MAX_CHARS));
+
+        let compacted = compact_response_body(&long_body);
+
+        let kept_accents = LOGGED_BODY_MAX_CHARS - "<html> ".len();
+        assert_eq!(compacted, format!("<html> {}...", "é".repeat(kept_accents)));
+    }
+}

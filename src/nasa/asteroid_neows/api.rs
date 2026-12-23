@@ -3,7 +3,7 @@
 //! This module abstracts the details of making HTTP requests to the NeoWs API and deserializing
 //! the responses into strongly-typed Rust structs.
 
-use crate::api::client::SharedHttpClient;
+use crate::api::client::{SharedHttpClient, compact_response_body};
 use crate::nasa::asteroid_neows::responses::{NearEarthObject, NeoFeed};
 use crate::{nasa::error::NasaApiError, settings::NasaConfig};
 use chrono::NaiveDate;
@@ -130,7 +130,8 @@ impl NeoWsApi {
             let error_body = response
                 .text()
                 .await
-                .map_err(|e| NasaApiError::HttpRequest(e.into()))?;
+                .map_err(reqwest_middleware::Error::from)?;
+            let error_body = compact_response_body(&error_body);
             error!(
                 status = %status,
                 error_body = %error_body,
@@ -149,7 +150,7 @@ impl NeoWsApi {
 
         let mut stream = response.bytes_stream();
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| NasaApiError::HttpRequest(e.into()))?;
+            let chunk = chunk.map_err(reqwest_middleware::Error::from)?;
             file.write_all(&chunk).await?;
         }
         file.flush().await?;
@@ -209,7 +210,8 @@ impl NeoWsApi {
             let error_body = response
                 .text()
                 .await
-                .map_err(|e| NasaApiError::HttpRequest(e.into()))?;
+                .map_err(reqwest_middleware::Error::from)?;
+            let error_body = compact_response_body(&error_body);
             error!(
                 status = %status,
                 asteroid_id = %asteroid_id,

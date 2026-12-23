@@ -6,7 +6,7 @@
 //! HTTP 400 with a `message` body rather than an HTTP 200 with an `error`
 //! field, so that case is handled before the generic error path.
 
-use crate::api::client::SharedHttpClient;
+use crate::api::client::{SharedHttpClient, compact_response_body};
 use crate::nasa::error::NasaApiError;
 use crate::nasa::jpl_sbdb::responses::{SbdbOrbitSummary, SbdbResponse};
 use crate::settings::JplSbdbConfig;
@@ -57,7 +57,7 @@ impl JplSbdbApi {
         let body_text = response
             .text()
             .await
-            .map_err(|e| NasaApiError::HttpRequest(e.into()))?;
+            .map_err(reqwest_middleware::Error::from)?;
 
         if !status.is_success() {
             if let Ok(body) = serde_json::from_str::<SbdbResponse>(&body_text)
@@ -66,6 +66,7 @@ impl JplSbdbApi {
                 debug!(spk_id = %spk_id, message = ?body.message, "SBDB has no record for this object");
                 return Ok(None);
             }
+            let body_text = compact_response_body(&body_text);
             error!(status = %status, spk_id = %spk_id, error_body = %body_text, "SBDB lookup failed");
             return Err(NasaApiError::ApiError(body_text));
         }

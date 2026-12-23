@@ -12,6 +12,8 @@ variables:
   CARGO_HOME: $CI_PROJECT_DIR/.cargo
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
+  RUSTUP_TERM_COLOR: always
+  FORCE_COLOR: "1"
 
 include:
   - local: ".gitlab/ci/code-quality.yml"

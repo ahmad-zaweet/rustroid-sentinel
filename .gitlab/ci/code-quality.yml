@@ -26,7 +26,7 @@ fmt:
   before_script:
     - rustup component add rustfmt
   script:
-    - cargo fmt --all -- --check
+    - cargo fmt --all -- --check --color always
 
 # Clippy compiles every target, so a separate `cargo check` job would compile
 # the same code twice.
@@ -36,7 +36,7 @@ clippy:
   before_script:
     - rustup component add clippy
   script:
-    - cargo clippy --workspace --all-targets --locked -- -D warnings
+    - cargo clippy --workspace --all-targets --locked --color always -- -D warnings
 
 # Licenses, advisories, bans and sources, as set in deny.toml. The job
 # downloads the release binary because `cargo install` takes minutes.

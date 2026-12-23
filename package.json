@@ -1,6 +1,6 @@
 {
   "name": "rustroid-sentinel",
-  "version": "2.4.1",
+  "version": "2.4.2",
   "private": true,
   "description": "Rustroid Sentinel Frontend Assets Build Pipeline",
   "scripts": {

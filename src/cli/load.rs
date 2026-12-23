@@ -179,8 +179,8 @@ pub async fn execute(args: LoadArgs, settings: RustroidSentinelConfig) -> Result
             Ok(Ok(file_stats)) => {
                 stats.merge(file_stats);
             }
-            Ok(Err(e)) => {
-                error!(error = %e, "File processing failed");
+            Ok(Err(error)) => {
+                error!(error = %format_args!("{error:#}"), "File processing failed");
             }
             Err(e) => {
                 error!(error = %e, "Task panicked or was cancelled");
@@ -347,12 +347,17 @@ async fn handle_load_success(
 }
 
 /// Helper to handle file loading failure.
-async fn handle_load_failure(pool: &PgPool, file_name: &str, event_id: Uuid, err: &anyhow::Error) {
-    error!(file = %file_name, error = %err, "File load failed");
+async fn handle_load_failure(
+    pool: &PgPool,
+    file_name: &str,
+    event_id: Uuid,
+    error: &anyhow::Error,
+) {
+    error!(file = %file_name, error = %format_args!("{error:#}"), "File load failed");
 
     // Record failure
     if let Err(record_err) =
-        AsteroidRepository::record_etl_event_failed(pool, event_id, &err.to_string()).await
+        AsteroidRepository::record_etl_event_failed(pool, event_id, &error.to_string()).await
     {
         warn!(error = %record_err, "Failed to record ETL event failure");
     }

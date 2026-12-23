@@ -207,9 +207,9 @@ pub async fn execute(args: TransformArgs) -> Result<()> {
                 stats.medium_count += local_stats.medium_count;
                 stats.low_count += local_stats.low_count;
             }
-            Ok(Err(e)) => {
-                error!(error = %e, "Failed to transform a file");
-                return Err(e);
+            Ok(Err(error)) => {
+                error!(error = %format_args!("{error:#}"), "Failed to transform a file");
+                return Err(error);
             }
             Err(e) => {
                 anyhow::bail!("Join error while transforming files: {}", e);

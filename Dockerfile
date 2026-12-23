@@ -2,6 +2,9 @@ FROM lukemathwalker/cargo-chef:0.1.78-rust-1.100-alpine3.24 AS chef
 
 WORKDIR /app
 
+# Keep compiler output coloured in the CI build log.
+ENV CARGO_TERM_COLOR=always
+
 # Install build dependencies (required for the crates)
 RUN apk add --no-cache musl-dev clang lld
 
@@ -37,7 +40,7 @@ COPY package.json package-lock.json ./
 
 # Compile Tailwind CSS so the image always ships the freshest dist.css. Node
 # is needed only here, so the planner and the cooked dependency layer skip it.
-RUN apk add --no-cache nodejs npm && npm ci && npm run build:css
+RUN apk add --no-cache nodejs npm && npm ci && FORCE_COLOR=1 npm run build:css
 
 # Build the application
 RUN cargo build --release --locked
@@ -54,7 +57,8 @@ COPY config /app/config
 COPY --from=builder /app/static /app/static
 
 # Create non-root user
-RUN adduser -D sentinel
+# The pipeline writes its NDJSON files under data/ in the working directory.
+RUN adduser -D sentinel && mkdir -p /app/data && chown sentinel /app/data
 USER sentinel
 
 # Environment
