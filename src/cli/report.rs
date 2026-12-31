@@ -2,7 +2,8 @@
 //!
 //! Aggregates the trailing 7 days of approaches and sends a weekly summary
 //! Components V2 message to the configured Discord webhook. Normally invoked as the last
-//! stage of `pipeline` (Sundays only); `--force` sends regardless of day.
+//! stage of `pipeline` (Sundays only). Each period is sent once: delete its
+//! row from `sent_reports` to send it again.
 
 use anyhow::Result;
 use chrono::{Duration, Utc};
@@ -46,8 +47,22 @@ pub async fn execute(args: ReportArgs, settings: RustroidSentinelConfig) -> Resu
         return Ok(());
     }
 
+    let is_new_period = ReportRepository::record_report_period_and_return_is_new(
+        db_pool.pool(),
+        start_date,
+        end_date,
+    )
+    .await?;
+    if !is_new_period {
+        info!(%start_date, %end_date, "Weekly report already recorded as sent, skipping");
+        return Ok(());
+    }
+
     let discord = DiscordClient::new(settings.discord);
-    discord.send_weekly_report(&summary).await?;
+    if let Err(error) = discord.send_weekly_report(&summary).await {
+        ReportRepository::delete_report_period_record(db_pool.pool(), start_date, end_date).await?;
+        return Err(error.into());
+    }
 
     info!(total = summary.total_approaches, "Weekly report sent");
     Ok(())

@@ -2,7 +2,8 @@
 //!
 //! Checks `is_sentry_object`-flagged asteroids against JPL's Sentry
 //! impact-monitoring API and stores real `torino_scale`/`palermo_scale`
-//! values. NeoWs's `is_sentry_object` flag already means "currently on the
+//! values. Asteroids that still hold values are checked too, so a delisted
+//! object loses them. NeoWs's `is_sentry_object` flag already means "currently on the
 //! Sentry Risk List", so unlike a plain PHA sweep, most candidates here
 //! *are* expected to match; each still gets `sentry_checked_at` stamped so
 //! it isn't re-queried until it goes stale.
@@ -82,49 +83,6 @@ pub async fn execute(args: SentryArgs, settings: RustroidSentinelConfig) -> Resu
     println!(
         "Checked {} asteroids: {} are current Sentry virtual impactors, {} lookups failed, {} rows updated",
         checked, summary.matched, summary.errored, summary.updated
-    );
-
-    Ok(())
-}
-
-/// Scopes a Sentry check to exactly the given asteroid ids, skipping the
-/// staleness-gated candidate sweep entirely. Intended for the `pipeline`
-/// command, which calls this right after `load` with only the ids of
-/// asteroids newly inserted in that run — a small, cheap set compared to a
-/// full catalog sweep.
-///
-/// Never fails the caller's pipeline: DB/query errors and individual lookup
-/// failures are all logged and this returns `Ok(())` regardless, so a
-/// Sentry/JPL outage never aborts the broader ETL run.
-///
-/// # Errors
-///
-/// Returns an error only if the database connection or migrations fail;
-/// candidate-selection, lookup, and update-flush errors are logged and
-/// swallowed since this is meant to be non-fatal for pipeline callers.
-pub async fn execute_for_ids(settings: RustroidSentinelConfig, ids: Vec<Uuid>) -> Result<()> {
-    if ids.is_empty() {
-        return Ok(());
-    }
-
-    let db_pool = DatabasePool::new(&settings.database).await?;
-    db_pool.run_migrations().await?;
-
-    let candidates = AsteroidRepository::sentry_candidates_for_ids(db_pool.pool(), &ids).await?;
-    if candidates.is_empty() {
-        info!("No newly-inserted asteroids are Sentry-flagged; skipping");
-        return Ok(());
-    }
-
-    let checked = candidates.len();
-    let summary = run_sentry_checks(db_pool.pool(), &settings, candidates).await?;
-
-    info!(
-        checked,
-        matched = summary.matched,
-        errored = summary.errored,
-        updated = summary.updated,
-        "Pipeline-scoped Sentry enrichment complete"
     );
 
     Ok(())

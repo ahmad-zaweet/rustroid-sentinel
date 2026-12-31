@@ -129,6 +129,12 @@ impl DatabasePool {
             include_str!("../../migrations/010_recompute_hazard_classification.sql");
         sqlx::raw_sql(migration_sql_010).execute(&self.pool).await?;
 
+        let migration_sql_011 = include_str!("../../migrations/011_add_latest_approach_date.sql");
+        sqlx::raw_sql(migration_sql_011).execute(&self.pool).await?;
+
+        let migration_sql_012 = include_str!("../../migrations/012_create_sent_reports.sql");
+        sqlx::raw_sql(migration_sql_012).execute(&self.pool).await?;
+
         info!("Database migrations completed successfully");
         Ok(())
     }

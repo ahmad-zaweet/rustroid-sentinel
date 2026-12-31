@@ -22,6 +22,8 @@
 
 [![pipeline status](https://gitlab.com/AhmadZaweet/rustroid-sentinel/badges/master/pipeline.svg)](https://gitlab.com/AhmadZaweet/rustroid-sentinel/-/commits/master)
 
+> The live demo runs on free tiers that sleep when idle, so the first request after a quiet spell can take about a minute.
+
 ## Table of Contents
 
 - [Overview](#-overview)
@@ -75,14 +77,14 @@ Grouped by what each cluster of decisions actually buys, not by which module it 
 
 **Defense-in-depth API layer.** No single control is load-bearing on its own — rate limiting, CSP, CORS, and body caps each independently bound a different failure mode, `tower`-composed in [`src/server/router.rs`](src/server/router.rs).
 
-- **Per-IP rate limiting via `axum-governor`** — a `GovernorLayer` with a `PeerIp` extractor enforces `rate_limit_requests` per `rate_limit_period_seconds` (config-driven, default 100/60s), returning `429` once exhausted.
-- **CSP + security headers via `axum-helmet`** — an explicit `Content-Security-Policy` allowlist (self + named CDNs) rather than a wildcard, so an injected script tag has nowhere it's allowed to load from.
-- **Hand-rolled CORS allowlist** — `cors_middleware` only allows `localhost:8000`/`127.0.0.1:8000` origins (or no `Origin` header) and `GET` only; anything else gets `403` ([`src/server/middleware.rs`](src/server/middleware.rs)).
+- **Per-IP rate limiting via `axum-governor`** — a `GovernorLayer` allows `rate_limit_requests` per minute (default 100) on the page, API, dashboard and metrics routes, and returns `429` after that. Static files and health checks are not counted. Behind a trusted proxy, set `client_ip_header_name` so the limit applies to each visitor and not to the proxy.
+- **CSP + security headers via `axum-helmet`** — an explicit `Content-Security-Policy` allowlist (self + named CDNs) rather than a wildcard, plus HSTS, `nosniff`, a referrer policy and frame denial on every response. CDN files are pinned to a version and checked with `integrity` hashes.
+- **Hand-rolled CORS allowlist** — `cors_middleware` only allows the origins in `server.allowed_cors_origins` (or no `Origin` header) and `GET` only; anything else gets `403` ([`src/server/middleware.rs`](src/server/middleware.rs)).
 - **1 MiB request body cap** via `RequestBodyLimitLayer`, so an oversized request can't be used to exhaust memory before any handler logic runs.
 - **Constant-time-authenticated internal webhook** — `POST /internal/events` compares `X-Internal-Token` against `INTERNAL_EVENT_TOKEN` in constant time (not a short-circuiting `==`, which would leak timing information about how much of the token matched), sits outside the public `/api` router, and carries its own tighter rate-limit bucket and 64 KB body cap ([`src/api/handlers/internal_events.rs`](src/api/handlers/internal_events.rs)).
 - **SSE subscriber cap** — `GET /api/events/hazards` returns `503` once `max_hazard_subscribers` concurrent streams are held, since each open stream is a live server task that would otherwise grow unbounded with client count ([`src/api/handlers/hazard_events_sse.rs`](src/api/handlers/hazard_events_sse.rs)).
 - **Retrying, TLS-strict outbound HTTP client** — `reqwest-retry`'s `ExponentialBackoff` wraps every outbound call, certificate/hostname validation is explicitly enforced (`danger_accept_invalid_certs(false)`), and redirects are capped at 5, so a flaky or malicious upstream can't silently downgrade the connection or trigger an unbounded redirect chain ([`src/api/client.rs`](src/api/client.rs)).
-- **Differentiated cache-control policy** — API routes get `no-store, no-cache, must-revalidate`, static assets get `public, max-age=3600`, as two separate layers rather than one blanket policy that would either stale-cache live data or refetch immutable assets on every request ([`src/server/middleware.rs`](src/server/middleware.rs)).
+- **Differentiated cache-control policy** — Successful API data responses (stats, velocity, approaches, asteroids) get `public, max-age=300`. API health, ETL runs and failed queries get `no-store`. Templates link static files by content hash, and those URLs are cached for a year as `immutable`. Other static URLs get one hour, errors are never stored, pages get `no-cache` and everything else gets `no-store` ([`src/server/middleware.rs`](src/server/middleware.rs)).
 
 **Structured error handling.** Five separate `thiserror` enums — `ApiError`, `AlertError`, `DatabaseError`, `NasaApiError`, `MetricsError` (one per domain module) — each expose `is_retryable()` so calling code can decide "retry this" vs. "give up" without string-matching an error message, and `ApiError` additionally maps to a `status_code()` used by its `IntoResponse` impl. Every HTTP error response, success or failure, is wrapped in the same `ApiResponse<T> { success, data, error }` JSON envelope, so API clients parse one shape instead of branching on status code first (see [Error Handling](#error-handling) below for the full mapping table).
 
@@ -101,22 +103,22 @@ Grouped by what each cluster of decisions actually buys, not by which module it 
 - **Cardinality-bounded by construction** — singleton queries (`get_stats`, `get_recent_approaches`) use `max_capacity(1)`; queries keyed by user-controlled params (pagination, date filters, catalog search/sort) are bounded by `max_entries` (default 512) so a high-cardinality key space can't grow the cache unbounded.
 - **Runtime kill-switch, per-query TTLs** — `SERVICE__SERVER__CACHE__ENABLED=false` bypasses every cached wrapper and calls the repository directly with no rebuild required; TTLs are independently tunable per query family (stats, velocity, approaches, ETL runs, catalog, catalog classifications, weekly report) via `CacheConfig` ([`src/settings.rs`](src/settings.rs)).
 - **Hit rate surfaced, not assumed** — every lookup increments a `dashboard_cache_requests_total{cache,result}` counter, dual-written to the local Prometheus registry and the OTLP push path so it reaches Grafana Cloud the same way `http_requests_total` does; the dashboard's metrics widget shows the live aggregate hit rate ([`src/metrics/registry.rs`](src/metrics/registry.rs)).
-- **No cross-process invalidation** — `serve` and `load` run as separate OS processes with independent in-memory caches, so an ETL write doesn't invalidate the running server's cache; staleness is bounded purely by TTL. `DashboardCache::invalidate_all()` exists for a future in-process trigger but isn't currently called.
+- **Invalidated over HTTP** — `load` and `pipeline` run as separate processes. Each one posts to `/internal/events` when it ends, and the server then drops its cached reads ([`src/api/handlers/internal_events.rs`](src/api/handlers/internal_events.rs)). Without `etl.internal_events_url`, the TTL is the only bound on staleness.
 
 **Catalog intelligence & enrichment.** Beyond ingest-and-alert, the system builds a queryable picture of the whole NEO catalog, not just the approaches that triggered an alert.
 
 - **Live SSE hazard stream** — `GET /api/events/hazards` fans out newly-loaded Critical/High approaches over Server-Sent Events with a 15s keep-alive and a typed `lagged` event (with skip count) for subscribers that fall behind, instead of a silent gap; fed by an internal webhook rather than Postgres `LISTEN/NOTIFY` specifically so it survives a pooled (PgBouncer transaction-mode) database connection where `LISTEN` isn't available ([`src/events/`](src/events/), [`docs/NEON_SERVERLESS_PLAN.md`](docs/NEON_SERVERLESS_PLAN.md)).
-- **Real Torino/Palermo hazard scoring via JPL Sentry** — `sentry` checks every `is_sentry_object` asteroid against JPL's Sentry impact-monitoring API and stores actual `torino_scale`/`palermo_scale` values, not a locally-approximated score, incremental via `sentry_checked_at` ([`src/nasa/jpl_sentry/`](src/nasa/jpl_sentry/), [`migrations/005_add_sentry_hazard_scales.sql`](migrations/005_add_sentry_hazard_scales.sql)). Those scores surface in Discord alerts too, which are Components V2 messages ([`src/alert/approach_message.rs`](src/alert/approach_message.rs)): a headline with a live countdown, one paragraph on distance, size and speed, the Torino band in NASA's words next to the Sentry impact probability (with its scope stated), a bullet list of orbit and Sentry details, and link buttons. The accent colour follows our hazard class (Critical, High, Medium, Low), which is computed from size, speed, distance and the PHA flag and is independent of the Torino scale, and a value that does not exist shows as `-`. Objects that are not on the Sentry list get no risk paragraph. The impact probability is stored in `impact_probability` ([`migrations/009_add_sentry_impact_probability.sql`](migrations/009_add_sentry_impact_probability.sql)), and the sender returns the Discord message id, which is saved in the `alerts` row so a later run can edit the message.
-- **Orbital-element enrichment via JPL SBDB** — `orbits` fetches eccentricity, semi-major axis, inclination, orbit class, spectral class, and albedo for every asteroid, incremental via `orbit_checked_at`, with a consecutive-failure abort so a throttled/blocked run stops instead of escalating into a hard block ([`src/nasa/jpl_sbdb/`](src/nasa/jpl_sbdb/), [`migrations/006_add_asteroid_orbits.sql`](migrations/006_add_asteroid_orbits.sql)).
-- **Browsable, searchable catalog** — `GET /asteroids` / `GET /asteroids/{neo_reference_id}` serve keyset-paginated (opaque cursor, no `OFFSET`) list and detail views with filters across hazard class, PHA flag, date/diameter range, orbit class, spectral class, albedo, and Torino/Palermo minimums, plus trigram (`pg_trgm`) name search ([`src/api/handlers/catalog.rs`](src/api/handlers/catalog.rs), [`migrations/007_pg_trgm_name_index.sql`](migrations/007_pg_trgm_name_index.sql)). The main dashboard table has its own lighter-weight `sentry_only` toggle (`GET /dashboard/table?sentry_only=true`) that filters to asteroids with a non-null Torino/Palermo score ([`src/api/handlers/dashboard.rs`](src/api/handlers/dashboard.rs)).
+- **Real Torino/Palermo hazard scoring via JPL Sentry** — `sentry` checks every asteroid that is on the Sentry list, or still carries a score, against JPL's Sentry impact-monitoring API and stores actual `torino_scale`/`palermo_scale` values, not a locally-approximated score, incremental via `sentry_checked_at` ([`src/nasa/jpl_sentry/`](src/nasa/jpl_sentry/), [`migrations/005_add_sentry_hazard_scales.sql`](migrations/005_add_sentry_hazard_scales.sql)). Those scores surface in Discord alerts too, which are Components V2 messages ([`src/alert/approach_message.rs`](src/alert/approach_message.rs)): a headline with a live countdown, one paragraph on distance, size and speed, the Torino band in NASA's words next to the Sentry impact probability (with its scope stated), a bullet list of orbit and Sentry details, and link buttons. The accent colour follows our hazard class (Critical, High, Medium, Low), which is computed from size, speed, distance and the PHA flag and is independent of the Torino scale, and a value that does not exist shows as `-`. Objects that are not on the Sentry list get no risk paragraph. The impact probability is stored in `impact_probability` ([`migrations/009_add_sentry_impact_probability.sql`](migrations/009_add_sentry_impact_probability.sql)), and the sender returns the Discord message id, which is saved in the `alerts` row so a later run can edit the message.
+- **Orbital-element enrichment via JPL SBDB** — `orbits` fetches eccentricity, semi-major axis, inclination, orbit class, spectral class, and albedo for every asteroid that is due by `orbit_checked_at` (`pipeline` looks up the new ones and then at most 100 due ones per run), with a consecutive-failure abort so a throttled/blocked run stops instead of escalating into a hard block ([`src/nasa/jpl_sbdb/`](src/nasa/jpl_sbdb/), [`migrations/006_add_asteroid_orbits.sql`](migrations/006_add_asteroid_orbits.sql)).
+- **Browsable, searchable catalog** — `GET /api/asteroids`, `GET /api/asteroids/{neo_reference_id}` and the `/dashboard/catalog` pages serve keyset-paginated (opaque cursor, no `OFFSET`) list and detail views with filters across the PHA and Sentry flags, date and diameter range, orbit class, spectral class, and Torino/Palermo minimums, plus trigram (`pg_trgm`) name search ([`src/api/handlers/catalog.rs`](src/api/handlers/catalog.rs), [`migrations/007_pg_trgm_name_index.sql`](migrations/007_pg_trgm_name_index.sql)). The main dashboard table has its own lighter-weight `sentry_only` toggle (`GET /dashboard/table?sentry_only=true`) that filters to asteroids with a non-null Torino/Palermo score ([`src/api/handlers/dashboard.rs`](src/api/handlers/dashboard.rs)).
 - **pgvector similarity search** — `vectorize` computes a normalized 16-dimension feature embedding per asteroid into an HNSW-indexed table; `GET /api/asteroids/{id}/similar` does a read-only nearest-neighbor lookup, with the index rebuilt only by the batch job, never on request ([`src/transform/embedding.rs`](src/transform/embedding.rs), [`migrations/008_add_asteroid_embeddings.sql`](migrations/008_add_asteroid_embeddings.sql)).
-- **Storage-budget-aware retention** — `prune` deletes `approaches`/`etl_events` rows past a configurable age (with a minimum-row floor so the dashboard is never empty), and the metrics widget tracks `pg_database_size` against a configurable budget with a warn/critical gauge ([`src/database/retention.rs`](src/database/retention.rs), [`src/cli/prune.rs`](src/cli/prune.rs)).
-- **Weekly Discord report** — `report` aggregates the trailing 7 days of approaches into a Discord message (Components V2, same look as the alerts) that shows the count per hazard class and the closest, fastest and largest approach, sent through the same Discord client used for individual alerts ([`src/cli/report.rs`](src/cli/report.rs)); the same summary is also served as an HTMX dashboard partial at `GET /dashboard/report` ([`src/api/handlers/dashboard.rs`](src/api/handlers/dashboard.rs) `refresh_weekly_report`).
-- **One batched `pipeline` command** — `extract → transform → load → sentry → orbits → prune → vectorize → alert → report` (report Sundays only, or `--force-report`) runs in a single process, so a compute-metered database that scales to zero wakes once per scheduled run instead of once per stage ([`src/cli/pipeline.rs`](src/cli/pipeline.rs)).
+- **Storage-budget-aware retention** — `prune` deletes `approaches`/`etl_events` rows past a configurable age (with a minimum-row floor so the dashboard is never empty), and the metrics widget tracks `pg_database_size` against a 1 GiB budget (Neon's free limit, a constant in [`src/metrics/types.rs`](src/metrics/types.rs)) with a warn/critical gauge, and `pipeline` posts a Discord warning from 80% ([`src/database/retention.rs`](src/database/retention.rs), [`src/cli/prune.rs`](src/cli/prune.rs)).
+- **Weekly Discord report** — `report` aggregates the trailing 7 days of approaches into a Discord message (Components V2, same look as the alerts) that shows the count per hazard class and the closest, fastest and largest approach, sent through the same Discord client used for individual alerts and recorded in `sent_reports`, so a retried job does not post a period twice ([`src/cli/report.rs`](src/cli/report.rs)); the same summary is also served as an HTMX dashboard partial at `GET /dashboard/report` ([`src/api/handlers/dashboard.rs`](src/api/handlers/dashboard.rs) `refresh_weekly_report`).
+- **One batched `pipeline` command** — `extract → transform → load → sentry → orbits → prune → vectorize → alert → report` (report Sundays only, or `--force-report`) then checks the storage budget, all in a single process, so a compute-metered database that scales to zero wakes once per scheduled run instead of once per stage ([`src/cli/pipeline.rs`](src/cli/pipeline.rs)).
 
 **Build, config & release engineering.**
 
-- **Compile-time feature isolation** — `api`, `alerting`, `metrics`, and `etl` are Cargo features gating entire modules and CLI subcommands (`#[cfg(feature = "...")]`), so a metrics-only or alerting-only binary builds without pulling in Axum — four independently-buildable binaries from one codebase ([`src/lib.rs`](src/lib.rs), [`src/main.rs`](src/main.rs)). A fifth, `cache` (`dep:moka`), is implied by `api` but can be toggled on its own — building `api` without it falls back to querying the repository directly on every call.
+- **Cargo features** — `api`, `alerting`, `metrics`, `etl` and `cache` gate modules and CLI subcommands (`#[cfg(feature = "...")]`) ([`src/lib.rs`](src/lib.rs), [`src/main.rs`](src/main.rs)). Only the default set is known to build: a build without `api` does not compile at present.
 - **Layered configuration** — `config/config.toml` (optional base) → `config/{RUN_ENV}.toml` (required) → `SERVICE__`-prefixed environment variables, merged with typed deserialization errors rather than silently falling back on a malformed value ([`src/settings.rs`](src/settings.rs)).
 - **Graceful shutdown** — `tokio::select!` over `SIGINT`/`SIGTERM` with `axum::serve(...).with_graceful_shutdown(...)`; if signal-handler installation itself fails, it logs and blocks forever rather than silently exiting mid-request ([`src/server/shutdown.rs`](src/server/shutdown.rs)). A `tokio::sync::watch` channel on `AppState.shutdown` is fanned out to the SSE hazard stream, which `select!`s on `shutdown.changed()` so an otherwise-infinite stream ends immediately instead of leaving graceful shutdown waiting on a client that never disconnects ([`src/api/handlers/hazard_events_sse.rs`](src/api/handlers/hazard_events_sse.rs)).
 - **Multi-stage, layer-cached Docker build** — `cargo-chef` separates the dependency-compile layer from the source-compile layer so a source-only change doesn't re-download and re-compile every dependency; runtime stage is a minimal Alpine image running as a non-root `sentinel` user with a container-level `HEALTHCHECK` hitting `/api/health` ([`Dockerfile`](Dockerfile)).
@@ -131,27 +133,27 @@ The diagram below mirrors the layer declaration order in [`src/server/router.rs`
 
 ```mermaid
 flowchart TD
-    Client([Client]) --> RealIp["RealIpLayer<br/>resolves true client IP"]
-    RealIp --> Governor["GovernorLayer (axum-governor)<br/>per-IP quota: rate_limit_requests / rate_limit_period_seconds"]
+    Client([Client]) --> Routes{Route match}
+    Routes -->|"/, /api, /dashboard, /metrics"| Governor["GovernorLayer (axum-governor)<br/>per-IP quota: rate_limit_requests per minute"]
     Governor -->|quota exceeded| R429["429 Too Many Requests"]
-    Governor --> Routes{Route match}
-    Routes -->|GET /| Dashboard["render_dashboard<br/>Askama SSR"]
+    Governor -->|GET /| Dashboard["render_dashboard<br/>Askama SSR"]
+    Governor -->|/api/*| ApiRouter["api_router<br/>data routes: public, max-age=300<br/>health, etl-runs: no-store<br/>events/hazards SSE: no-cache"]
+    Governor -->|/dashboard/*| DashRouter["dashboard_router<br/>HTMX partials"]
+    Governor -->|GET /metrics| Prom["Prometheus text export"]
     Routes -->|GET /health| Health["health_check_handler<br/>SELECT 1 -> 200 / 503"]
-    Routes -->|/api/*| ApiRouter["api_router<br/>+ api_cache_control: no-store<br/>(incl. GET /api/events/hazards SSE)"]
-    Routes -->|/dashboard/*| DashRouter["dashboard_router<br/>HTMX partials"]
     Routes -->|POST /internal/events| Internal["ingest_events<br/>X-Internal-Token (constant-time) + tighter GovernorLayer + 64KB cap"]
-    Routes -->|GET /metrics| Prom["Prometheus text export"]
-    Routes -->|fallback| Static["ServeDir static/<br/>+ static_cache_control: 1h"]
+    Routes -->|fallback| Static["ServeDir static/<br/>+ static_cache_control: 1y for hashed URLs"]
     Dashboard & Health & ApiRouter & DashRouter & Internal & Prom & Static --> Body["RequestBodyLimitLayer<br/>1 MiB cap"]
-    Body --> Helmet["axum-helmet<br/>CSP + security headers"]
-    Helmet --> Trace["TraceLayer"]
+    Body --> Trace["TraceLayer"]
     Trace --> Gzip["CompressionLayer (gzip)"]
     Gzip --> Metrics["metrics_middleware<br/>records Prometheus + OTLP timers"]
-    Metrics --> Cors["cors_middleware<br/>origin allowlist: localhost:8000 only"]
+    Metrics --> Cors["cors_middleware<br/>origin allowlist: allowed_cors_origins"]
     Cors -->|origin rejected| R403["403 Forbidden"]
     Cors --> Timeout["TimeoutLayer<br/>request_timeout_seconds"]
     Timeout -->|exceeded| R504["504 Gateway Timeout"]
-    Timeout --> Response([Response])
+    Timeout --> Helmet["axum-helmet<br/>CSP + security headers"]
+    Helmet --> Defaults["add_default_cache_control"]
+    Defaults --> Response([Response])
 ```
 
 ### Data Model
@@ -178,6 +180,7 @@ erDiagram
         float8 impact_probability "from JPL Sentry API (ip)"
         timestamptz sentry_checked_at "staleness marker for `sentry` command"
         text nasa_jpl_url
+        date latest_approach_date "latest stored approach, kept by load and prune"
         timestamptz created_at
         timestamptz updated_at
     }
@@ -226,6 +229,12 @@ erDiagram
         jsonb payload
     }
 
+    SENT_REPORTS {
+        date period_start_date PK
+        date period_end_date PK
+        timestamptz sent_at
+    }
+
     ETL_EVENTS {
         uuid id PK
         text source_file UK
@@ -243,6 +252,19 @@ erDiagram
 `ASTEROID_ORBITS` and `ASTEROID_EMBEDDINGS` are one-row-per-asteroid enrichment tables, each `asteroid_id`-keyed and cascade-deleted with their parent, populated by the batch `orbits`/`vectorize` commands rather than the NeoWs ETL path ([`migrations/006_add_asteroid_orbits.sql`](migrations/006_add_asteroid_orbits.sql), [`migrations/008_add_asteroid_embeddings.sql`](migrations/008_add_asteroid_embeddings.sql)). `ASTEROID_EMBEDDINGS.embedding` is indexed with HNSW (`vector_l2_ops`), rebuilt only by `vectorize`, never on request.
 
 Hazard events (`Critical`/`High` approaches, published to the SSE stream) are not a table — the `INSERT ... ON CONFLICT ... RETURNING id` in `AsteroidRepository::upsert_batch` tells the loader exactly which approach rows were newly inserted (not deduped), and those are turned into ephemeral `HazardEvent`s fanned out over an in-process `tokio::sync::broadcast` channel ([`src/events/mod.rs`](src/events/mod.rs)); the database row remains the source of truth, the event is just a low-latency notification.
+
+### Catalog Query Performance
+
+The catalog queries sort and page on `asteroids.latest_approach_date`, so they no longer aggregate every row of `approaches`. `EXPLAIN ANALYZE` on Postgres 17 with 38,000 asteroids, 190,000 approaches and 38,000 embeddings, all synthetic:
+
+| Query | Before | After |
+| --- | --- | --- |
+| List, first page | 306.8 ms (sequential scans and a hash aggregate) | 0.35 ms (`idx_asteroids_latest_approach_date_desc`) |
+| List, second page | not measured | 0.30 ms (same index) |
+| Detail | 180.3 ms | 0.04 ms |
+| Similar | 344.9 ms | 2.24 ms (`idx_asteroid_embeddings_hnsw`) |
+
+Pages far into the list, and filtered lists, were not measured.
 
 ### Error Handling
 
@@ -288,7 +310,7 @@ rustroid-sentinel/
 │   └── js/                     # Dashboard/interactions/welcome scripts, served via tower-http ServeDir
 ├── templates/                   # Askama templates (full page + HTMX partials), incl. dashboard/catalog.html, catalog-detail.html, partials/weekly-report.html
 ├── scripts/                     # One-off tooling, e.g. extract_logo_assets.py (crops the cover image into header/favicon sizes)
-├── tests/                       # Integration/e2e tests: wiremock (NASA API), bollard (disposable Postgres)
+├── tests/                       # Integration tests: wiremock (NASA API), bollard (disposable Postgres)
 ├── examples/                    # Standalone runnable examples (api_client, basic_etl, custom_alert)
 ├── .gitlab/ci/                  # Split CI job definitions included by .gitlab-ci.yml (quality, docker build, ETL pipeline, weekly report)
 ├── Dockerfile                   # cargo-chef multi-stage build -> Alpine runtime
@@ -354,20 +376,23 @@ Fields without a `#[serde(default)]` in the corresponding config struct are **re
 | `SERVICE__ETL__LOOKAHEAD_DAYS` | Yes | Days in the future to include per run |
 | `SERVICE__ETL__ALERT_COOLDOWN_HOURS` | Yes | Cooldown before re-alerting the same event |
 | `SERVICE__ETL__BATCH_SIZE` | Yes | Records per DB persistence batch |
-| `SERVICE__ETL__RETENTION__APPROACH_RETENTION_YEARS` | No | Default `5` — `prune` deletes `approaches` older than this |
-| `SERVICE__ETL__RETENTION__ETL_EVENT_RETENTION_DAYS` | No | Default `30` — `prune` deletes `etl_events` older than this |
+| `SERVICE__ETL__RETENTION__APPROACH_RETENTION_YEARS` | No | Default `2` — `prune` deletes `approaches` older than this |
+| `SERVICE__ETL__RETENTION__ETL_EVENT_RETENTION_DAYS` | No | Default `90` — `prune` deletes `etl_events` older than this |
 | `SERVICE__ETL__RETENTION__ETL_EVENTS_KEEP_MIN` | No | Default `50` — minimum `etl_events` rows kept regardless of age |
-| `SERVICE__ETL__INTERNAL_EVENTS_URL` | No | `POST /internal/events` webhook URL the `load` command notifies after a run; unset skips publishing entirely (the database stays the source of truth either way) |
+| `SERVICE__ETL__INTERNAL_EVENTS_URL` | No | `POST /internal/events` webhook URL that `load` and `pipeline` notify after a run; unset skips publishing entirely (the database stays the source of truth either way) |
 
 **HTTP server** (`SERVICE__SERVER__…`)
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `SERVICE__SERVER__REQUEST_TIMEOUT_SECONDS` | No | `300` | `TimeoutLayer` duration (→ 504) |
-| `SERVICE__SERVER__RATE_LIMIT_REQUESTS` | No | `100` | `GovernorLayer` quota per period |
-| `SERVICE__SERVER__RATE_LIMIT_PERIOD_SECONDS` | No | `60` | `GovernorLayer` quota window |
+| `SERVICE__SERVER__RATE_LIMIT_REQUESTS` | No | `100` | `GovernorLayer` quota per minute for each client address |
+| `SERVICE__SERVER__RATE_LIMIT_PERIOD_SECONDS` | No | `60` | Not read by the limiter, which always counts per minute |
 | `SERVICE__SERVER__MAX_HAZARD_SUBSCRIBERS` | No | `100` | Max concurrent `GET /api/events/hazards` SSE connections (→ 503 past cap) |
 | `SERVICE__SERVER__INTERNAL_EVENT_RATE_LIMIT_REQUESTS` | No | `30` | Tighter per-minute `GovernorLayer` quota applied only to `POST /internal/events` |
+| `SERVICE__SERVER__CLIENT_IP_HEADER_NAME` | No | unset | Header in which a trusted proxy puts the visitor's address, such as `cf-connecting-ip` on Render. Unset, the limiter keys on the peer address |
+
+`allowed_cors_origins` (`[server]`, TOML only) lists the origins that may call the server from a browser. A request with any other `Origin` header gets `403`.
 
 **In-memory cache** (`SERVICE__SERVER__CACHE__…`) — nested under `[server.cache]`; every field is optional with the defaults below (`CacheConfig`, [`src/settings.rs`](src/settings.rs)). Both `config/development.toml` and `config/production.toml` explicitly set `enabled = true`; `false` is only the struct-level fallback if the section is omitted entirely.
 
@@ -402,7 +427,7 @@ Fields without a `#[serde(default)]` in the corresponding config struct are **re
 | `SERVICE__GRAFANA_CLOUD_PROMETHEUS__INSTANCE_ID` | `""` | Grafana Cloud instance ID (basic-auth user) |
 | `SERVICE__GRAFANA_CLOUD_PROMETHEUS__TOKEN` | `""` | Grafana Cloud API token (basic-auth password) |
 
-**JPL Sentry & SBDB clients** (`[jpl_sentry]` / `[jpl_sbdb]` in `config/config.toml`) — both sections are fully optional (`#[serde(default)]` on `JplSentryConfig`/`JplSbdbConfig`) and, unlike other config sections, are TOML-table-only — there's no `SERVICE__JPL_SENTRY__…` / `SERVICE__JPL_SBDB__…` env var override path.
+**JPL Sentry & SBDB clients** (`[jpl_sentry]` / `[jpl_sbdb]` in `config/config.toml`) — both sections are fully optional (`#[serde(default)]` on `JplSentryConfig`/`JplSbdbConfig`) and each field can also be set with a `SERVICE__JPL_SENTRY__…` / `SERVICE__JPL_SBDB__…` environment variable.
 
 | Field | Default | Description |
 | --- | --- | --- |
@@ -462,7 +487,7 @@ Service identity fields (`name`, `env`, `host`, `port`, `log_level`) are also ov
    npm run watch:css    # rebuild on change, for template/CSS iteration
    ```
 
-   `static/css/input.css` is the Tailwind + basecoat-ui source; `tailwind.config.js` holds the theme tokens (space/nebula/hazard color palette, font pairing). There is no CDN Tailwind fallback anymore — skipping this step means an unstyled dashboard.
+   `static/css/input.css` is the Tailwind + basecoat-ui source, and its `@theme` block holds the theme tokens (space/nebula/hazard color palette, font pairing). There is no CDN Tailwind fallback anymore — skipping this step means an unstyled dashboard.
 
 ### 🐳 Running with Docker
 
@@ -471,6 +496,8 @@ Service identity fields (`name`, `env`, `host`, `port`, `log_level`) are also ov
 ```bash
 docker compose up --build
 ```
+
+The compose file sets a known `INTERNAL_EVENT_TOKEN` for local use. Set your own before other machines can reach port 8000.
 
 Or standalone against an external database:
 
@@ -496,14 +523,14 @@ cargo run --example custom_alert  # sends one Discord alert using your configure
 | --- | --- | --- |
 | `rustroid-sentinel extract [-s START] [-e END] [-o DIR] [-b BATCH_SIZE] [-f] [--dry-run]` | — | Fetches NEO data from NASA in date-range batches, writes raw JSON to `data/raw/` |
 | `rustroid-sentinel transform [-i DIR] [-o DIR] [-f] [--dry-run]` | — | Converts raw JSON into domain models with hazard classification, writes NDJSON to `data/transformed/` |
-| `rustroid-sentinel load [-i DIR] [-f] [--dry-run]` | — | Streams NDJSON into PostgreSQL via batched `UPSERT`s, tracked in `etl_events`; publishes newly-inserted Critical/High approaches to `internal_events_url` if configured (best-effort, never fails the run) |
+| `rustroid-sentinel load [-i DIR] [-f] [--dry-run]` | — | Streams NDJSON into PostgreSQL via batched `UPSERT`s, tracked in `etl_events`; publishes newly-inserted Critical/High approaches to `internal_events_url`, 200 per request, if configured (best-effort, never fails the run) |
 | `rustroid-sentinel alert` | `alerting` | Finds unalerted hazardous approaches and sends Discord alerts |
 | `rustroid-sentinel prune [--dry-run]` | — | Deletes `approaches`/`etl_events` rows past the configured retention window (`etl.retention.*`), keeping the database under its storage budget |
-| `rustroid-sentinel sentry [--recompute]` | — | Checks `is_sentry_object` asteroids against JPL's Sentry API, stores real `torino_scale`/`palermo_scale`; `--recompute` ignores `sentry_checked_at` and re-checks everything |
-| `rustroid-sentinel orbits [--recompute]` | — | Fetches orbital elements/spectral class/albedo from JPL's SBDB API into `asteroid_orbits`; `--recompute` ignores `orbit_checked_at` and re-fetches everything |
+| `rustroid-sentinel sentry [--recompute]` | — | Checks asteroids that are on the Sentry list, or still carry a score, against JPL's Sentry API, stores real `torino_scale`/`palermo_scale`; `--recompute` ignores `sentry_checked_at` and re-checks everything |
+| `rustroid-sentinel orbits [--recompute] [--max-lookup-count N]` | — | Fetches orbital elements/spectral class/albedo from JPL's SBDB API into `asteroid_orbits`; `--recompute` ignores `orbit_checked_at` and re-fetches everything; `--max-lookup-count` stops after that many |
 | `rustroid-sentinel vectorize` | — | Recomputes the 16-dim pgvector embedding for every asteroid and upserts it into `asteroid_embeddings` (pure computation, no staleness tracking — always full recompute) |
-| `rustroid-sentinel report [--dry-run]` | `alerting` | Aggregates the trailing 7 days of approaches into a Components V2 Discord summary message |
-| `rustroid-sentinel pipeline [--force-report] [--skip-report]` | `alerting` | Runs `extract → transform → load → sentry → orbits → prune → vectorize → alert → report` (report only on Sundays, unless `--force-report`; `--skip-report` omits it entirely) in one process, so one scheduled run wakes the database once instead of once per stage |
+| `rustroid-sentinel report [--dry-run]` | `alerting` | Aggregates the trailing 7 days of approaches into a Components V2 Discord summary message, once per period |
+| `rustroid-sentinel pipeline [--force-report] [--skip-report]` | `alerting` | Runs `extract → transform → load → sentry → orbits → prune → vectorize → alert → report` (report only on Sundays, unless `--force-report`; `--skip-report` omits it entirely) then warns on Discord when storage passes 80%, in one process, so one scheduled run wakes the database once instead of once per stage |
 | `rustroid-sentinel serve` | `api` | Runs migrations, then starts the Axum HTTP server |
 
 All eleven subcommands are defined in [`src/main.rs`](src/main.rs); `alert`, `report`, `pipeline` (feature `alerting`) and `serve` (feature `api`) are behind `#[cfg(feature = "...")]` and disappear from the binary if that feature is disabled at build time.
@@ -512,11 +539,11 @@ All eleven subcommands are defined in [`src/main.rs`](src/main.rs); `alert`, `re
 
 | Mechanism | Where | Behavior |
 | --- | --- | --- |
-| Per-IP rate limit | `axum-governor` `GovernorLayer` ([`router.rs`](src/server/router.rs)) | `rate_limit_requests` per `rate_limit_period_seconds` per client IP (from `PeerIp` via `RealIpLayer`); `429` when exceeded |
+| Per-IP rate limit | `axum-governor` `GovernorLayer` ([`router.rs`](src/server/router.rs)) | `rate_limit_requests` per minute per client address (the peer, or `client_ip_header_name` behind a proxy); static files and health checks are not counted; `429` when exceeded |
 | Internal webhook auth | `POST /internal/events` ([`internal_events.rs`](src/api/handlers/internal_events.rs)) | `X-Internal-Token` compared byte-for-byte in constant time against `INTERNAL_EVENT_TOKEN`; `401` on mismatch or missing header. Route is outside the `/api` router and not linked from the dashboard. Own tighter `GovernorLayer` bucket (`internal_event_rate_limit_requests`, default 30/min) and a 64 KB body cap layered inside the global 1 MiB limit |
 | SSE subscriber cap | `GET /api/events/hazards` ([`hazard_events_sse.rs`](src/api/handlers/hazard_events_sse.rs)) | `503` once `max_hazard_subscribers` concurrent streams are held, since each is a live task |
-| CSP + security headers | `axum-helmet` ([`router.rs`](src/server/router.rs)) | Explicit `script-src`/`style-src`/`font-src`/`img-src`/`connect-src` allowlist (self + named CDNs), not a wildcard |
-| CORS | Custom `cors_middleware` ([`middleware.rs`](src/server/middleware.rs)) | Only `localhost:8000` / `127.0.0.1:8000` origins (or none) allowed; `GET` only; others get `403` |
+| CSP + security headers | `axum-helmet` ([`router.rs`](src/server/router.rs)) | Explicit `script-src`/`style-src`/`font-src`/`img-src`/`connect-src` allowlist (self + named CDNs), not a wildcard, plus HSTS, `nosniff`, referrer policy and frame denial |
+| CORS | Custom `cors_middleware` ([`middleware.rs`](src/server/middleware.rs)) | Only the origins in `server.allowed_cors_origins` (or none) allowed; `GET` only; others get `403` |
 | Request body size | `RequestBodyLimitLayer` ([`router.rs`](src/server/router.rs)) | Hard cap at 1 MiB |
 | TLS verification | `reqwest` client config ([`api/client.rs`](src/api/client.rs)) | `danger_accept_invalid_certs(false)`, `danger_accept_invalid_hostnames(false)` on all outbound calls |
 | Redirect limit | `reqwest` client config ([`api/client.rs`](src/api/client.rs)) | Max 5 redirects followed |
@@ -563,8 +590,8 @@ Merge requests run `fmt`, `clippy` and `deny`. Tests are not run in CI. Locally,
 
 Test dependencies actually exercised in the test suite:
 
-- **`wiremock`** — mocks the NASA NeoWs HTTP API for both unit tests ([`src/nasa/asteroid_neows/api.rs`](src/nasa/asteroid_neows/api.rs)) and the end-to-end pipeline test ([`tests/e2e/full_pipeline.rs`](tests/e2e/full_pipeline.rs)).
-- **`bollard`** — spins up a disposable `pgvector/pgvector:pg17` Docker container per integration test run for isolated database testing ([`tests/common/database.rs`](tests/common/database.rs)); chosen specifically over `testcontainers` due to a transitive RUSTSEC advisory (see the comment in [`Cargo.toml`](Cargo.toml)).
+- **`wiremock`** — mocks the NASA NeoWs HTTP API for both unit tests ([`src/nasa/asteroid_neows/api.rs`](src/nasa/asteroid_neows/api.rs)) and the integration tests of the `load` and `report` commands ([`tests/integration/etl/`](tests/integration/etl/)).
+- **`bollard`** — spins up a disposable `pgvector/pgvector:pg17` Docker container per integration test run for isolated database testing ([`tests/common/database.rs`](tests/common/database.rs)); chosen specifically over `testcontainers` due to a transitive RUSTSEC advisory (see the comment in [`Cargo.toml`](Cargo.toml)). Set `TEST_DATABASE_URL` to use a running server instead: each test then creates and drops its own database.
 - Standard `#[tokio::test]` / `#[test]` unit tests are colocated with the code they cover throughout `src/`.
 
 All dependency versions are declared once under `[workspace.dependencies]` in [`Cargo.toml`](Cargo.toml); the package inherits them with `workspace = true`.

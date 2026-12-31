@@ -22,6 +22,8 @@ async fn test_health_endpoint_returns_200() -> Result<()> {
             rate_limit_period_seconds: 60,
             max_hazard_subscribers: 100,
             internal_event_rate_limit_requests: 30,
+            client_ip_header_name: None,
+            allowed_cors_origins: Vec::new(),
             cache: Default::default(),
         },
         env!("CARGO_PKG_VERSION").to_string(),

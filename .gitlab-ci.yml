@@ -7,7 +7,7 @@ workflow:
     - if: $CI_PIPELINE_SOURCE == "schedule"
 
 variables:
-  RUST_VERSION: "1.100-alpine3.24"
+  RUST_VERSION: "1.100-alpine3.25"
   DOCKER_VERSION: "29.3.0"
   CARGO_HOME: $CI_PROJECT_DIR/.cargo
   CARGO_INCREMENTAL: 0

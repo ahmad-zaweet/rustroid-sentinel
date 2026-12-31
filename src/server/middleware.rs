@@ -6,37 +6,85 @@ use axum::{
     extract::{Request, State},
     http::{
         StatusCode,
-        header::{CACHE_CONTROL, HeaderValue},
+        header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue},
     },
     middleware::Next,
     response::{IntoResponse, Response},
 };
 
 use super::state::AppState;
+use crate::api::templates::is_current_asset_url;
 
-/// Middleware to add cache control headers for API responses.
-pub async fn api_cache_control(request: Request, next: Next) -> Response {
+/// For responses that a browser must never keep.
+pub(crate) const NO_STORE_CACHE_CONTROL: &str = "no-store";
+/// For API data that the pipeline replaces once a day. The short age limit
+/// makes a manual rerun visible within minutes.
+const API_DATA_CACHE_CONTROL: &str = "public, max-age=300";
+/// For pages, which a browser may keep but must check before each use.
+const REVALIDATE_CACHE_CONTROL: &str = "no-cache";
+/// For a static file requested by a URL that does not name its content.
+const UNVERSIONED_ASSET_CACHE_CONTROL: &str = "public, max-age=3600";
+/// For a static file requested by its content hash: the URL changes with the file.
+const VERSIONED_ASSET_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
+
+/// Lets a client reuse a successful data response for a few minutes. A handler
+/// that sets its own policy keeps it.
+pub async fn add_data_cache_control(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
-    response.headers_mut().insert(
-        CACHE_CONTROL,
-        HeaderValue::from_static("no-store, no-cache, must-revalidate"),
-    );
+    if response.status().is_success() {
+        response
+            .headers_mut()
+            .entry(CACHE_CONTROL)
+            .or_insert(HeaderValue::from_static(API_DATA_CACHE_CONTROL));
+    }
     response
 }
 
 /// Middleware to add cache control headers for static assets.
+///
+/// Errors are never stored, so a file that a deploy adds is not hidden behind
+/// an earlier 404.
 pub async fn static_cache_control(request: Request, next: Next) -> Response {
+    let is_versioned = is_current_asset_url(request.uri().path(), request.uri().query());
     let mut response = next.run(request).await;
-    response.headers_mut().insert(
-        CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=3600"),
-    );
+    let status = response.status();
+    let cache_control = if !status.is_success() && status != StatusCode::NOT_MODIFIED {
+        NO_STORE_CACHE_CONTROL
+    } else if is_versioned {
+        VERSIONED_ASSET_CACHE_CONTROL
+    } else {
+        UNVERSIONED_ASSET_CACHE_CONTROL
+    };
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static(cache_control));
+    response
+}
+
+/// Gives a cache policy to every response that has none: HTML is checked
+/// before reuse, and everything else is not stored.
+pub async fn add_default_cache_control(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    if !response.headers().contains_key(CACHE_CONTROL) {
+        let is_html = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .is_some_and(|value| value.as_bytes().starts_with(b"text/html"));
+        let cache_control = if is_html {
+            REVALIDATE_CACHE_CONTROL
+        } else {
+            NO_STORE_CACHE_CONTROL
+        };
+        response
+            .headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static(cache_control));
+    }
     response
 }
 
 /// CORS middleware for restricting cross-origin requests.
 pub async fn cors_middleware(
-    State(_state): axum::extract::State<AppState>,
+    State(state): axum::extract::State<AppState>,
     req: Request,
     next: Next,
 ) -> Response {
@@ -44,10 +92,11 @@ pub async fn cors_middleware(
 
     // Restrictive CORS check
     let is_allowed = match &origin {
-        Some(val) => {
-            let val_str = val.to_str().unwrap_or("");
-            val_str == "http://localhost:8000" || val_str == "http://127.0.0.1:8000"
-        }
+        Some(val) => state
+            .config
+            .allowed_cors_origins
+            .iter()
+            .any(|allowed_origin| val.as_bytes() == allowed_origin.as_bytes()),
         None => true,
     };
 

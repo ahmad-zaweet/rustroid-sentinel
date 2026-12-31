@@ -1,4 +1,5 @@
-//! Read-only aggregation queries for the weekly Discord report ([`crate::cli::report`]).
+//! Queries for the weekly Discord report ([`crate::cli::report`]): the
+//! aggregations it shows and the record of the periods already sent.
 
 use chrono::NaiveDate;
 use sqlx::PgPool;
@@ -41,7 +42,7 @@ impl NotableOrdering {
     }
 }
 
-/// Repository for the weekly report's read queries.
+/// Repository for the weekly report's queries.
 pub struct ReportRepository;
 
 /// A single notable approach (closest, fastest, or largest) called out in the
@@ -96,6 +97,42 @@ pub struct WeeklyReportSummary {
 }
 
 impl ReportRepository {
+    /// Records that a report for this period is being sent. Returns `false`
+    /// when the period already has a record.
+    pub async fn record_report_period_and_return_is_new(
+        pool: &PgPool,
+        period_start_date: NaiveDate,
+        period_end_date: NaiveDate,
+    ) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query(
+            "INSERT INTO sent_reports (period_start_date, period_end_date) VALUES ($1, $2) \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(period_start_date)
+        .bind(period_end_date)
+        .execute(pool)
+        .await?;
+
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Removes the record of a period, so a later run sends its report again.
+    pub async fn delete_report_period_record(
+        pool: &PgPool,
+        period_start_date: NaiveDate,
+        period_end_date: NaiveDate,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "DELETE FROM sent_reports WHERE period_start_date = $1 AND period_end_date = $2",
+        )
+        .bind(period_start_date)
+        .bind(period_end_date)
+        .execute(pool)
+        .await?;
+
+        Ok(())
+    }
+
     /// Aggregates approach counts and notable approaches for `[start_date, end_date]`.
     ///
     /// # Errors

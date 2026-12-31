@@ -312,7 +312,7 @@ pub struct EtlConfig {
 
 /// Controls how long historical data is kept before the `prune` command
 /// deletes it. Exists to bound storage growth on capacity-limited databases
-/// (e.g. Neon free tier's 0.5 GB limit).
+/// (e.g. Neon free tier's 1 GiB limit).
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default)]
 pub struct RetentionConfig {
@@ -354,6 +354,14 @@ pub struct ServerConfig {
     /// bucket since it's a single trusted caller (the ETL job), not a public
     /// endpoint.
     pub internal_event_rate_limit_requests: u32,
+    /// Header in which a trusted reverse proxy puts the visitor's address,
+    /// such as `cf-connecting-ip`. The rate limiter keys on it. Leave unset
+    /// when clients reach the server directly, because they can fake it.
+    #[serde(default)]
+    pub client_ip_header_name: Option<String>,
+    /// Origins that may call the server from a browser. A request that
+    /// carries any other `Origin` header is refused.
+    pub allowed_cors_origins: Vec<String>,
     /// In-memory dashboard response cache settings.
     #[serde(default)]
     pub cache: CacheConfig,
@@ -367,6 +375,11 @@ impl Default for ServerConfig {
             rate_limit_requests: 100,
             max_hazard_subscribers: 100,
             internal_event_rate_limit_requests: 30,
+            client_ip_header_name: None,
+            allowed_cors_origins: vec![
+                "http://localhost:8000".to_string(),
+                "http://127.0.0.1:8000".to_string(),
+            ],
             cache: CacheConfig::default(),
         }
     }

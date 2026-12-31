@@ -45,7 +45,6 @@ tower-http = { version = "0.7.*", features = [
 ] }
 axum-governor = "2.1.*"
 axum-helmet = "1.0.*"
-real = { version = "0.1", features = ["axum"] }
 helmet-core = "1.0"
 lazy-limit = "1"
 moka = { version = "0.12.*", features = ["future"] }
@@ -80,7 +79,7 @@ config = { version = "0.15.*", default-features = false, features = ["toml"] }
 
 # Serialization
 serde = { version = "1.0.*", features = ["derive"] }
-serde_json = "1.0.*"
+serde_json = { version = "1.0.*", features = ["float_roundtrip"] }
 base64 = "0.23.*"
 
 # Date/Time
@@ -143,7 +142,7 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 repository.workspace = true
-version = "2.4.2"
+version = "2.4.3"
 edition.workspace = true
 rust-version.workspace = true
 
@@ -158,7 +157,6 @@ tower = { workspace = true, optional = true }
 tower-http = { workspace = true, optional = true }
 axum-governor = { workspace = true, optional = true }
 axum-helmet = { workspace = true, optional = true }
-real = { workspace = true, optional = true }
 helmet-core = { workspace = true, optional = true }
 lazy-limit = { workspace = true, optional = true }
 moka = { workspace = true, optional = true }
@@ -216,14 +214,13 @@ askama = { workspace = true, optional = true }
 dotenvy = { workspace = true }
 
 [features]
-default = ["api", "alerting", "metrics", "etl", "pg-listen", "cache"]
+default = ["api", "alerting", "metrics", "etl", "cache"]
 api = [
     "dep:axum",
     "dep:tower",
     "dep:tower-http",
     "dep:axum-governor",
     "dep:axum-helmet",
-    "dep:real",
     "dep:helmet-core",
     "dep:lazy-limit",
     "dep:askama",

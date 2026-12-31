@@ -1,10 +1,11 @@
 //! Approaches endpoint handler.
 
-use axum::{Json, extract::Query, extract::State};
+use axum::{Json, extract::Query, extract::State, response::Response};
 use chrono::NaiveDate;
 use serde::Deserialize;
 use tracing::{error, info};
 
+use super::build_uncacheable_database_error_response;
 use crate::api::types::{ApiResponse, ApproachRecord, PaginatedResponse, PaginationInfo};
 use crate::server::AppState;
 
@@ -42,7 +43,7 @@ fn default_page_size() -> u32 {
 pub async fn approaches(
     State(state): State<AppState>,
     Query(params): Query<ApproachesQuery>,
-) -> Json<ApiResponse<PaginatedResponse<ApproachRecord>>> {
+) -> Result<Json<ApiResponse<PaginatedResponse<ApproachRecord>>>, Response> {
     info!(
         "Approaches requested - page: {}, size: {}",
         params.page, params.page_size
@@ -66,9 +67,9 @@ pub async fn approaches(
         .await
     {
         Ok(result) => result.as_ref().clone(),
-        Err(e) => {
-            error!("Failed to fetch approaches: {}", e);
-            return Json(ApiResponse::error_message(format!("Database error: {}", e)));
+        Err(error) => {
+            error!("Failed to fetch approaches: {}", error);
+            return Err(build_uncacheable_database_error_response());
         }
     };
 
@@ -84,5 +85,5 @@ pub async fn approaches(
         },
     };
 
-    Json(ApiResponse::success(response))
+    Ok(Json(ApiResponse::success(response)))
 }

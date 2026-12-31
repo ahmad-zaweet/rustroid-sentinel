@@ -12,7 +12,7 @@ use crate::metrics::registry::cache_hit_rate_percent;
 use crate::metrics::types::{DEFAULT_STORAGE_BUDGET_BYTES, DatabaseMetrics, MetricsSummary};
 use crate::settings::GrafanaCloudPrometheusConfig;
 
-fn storage_used_percent(database_size_bytes: i64, storage_budget_bytes: i64) -> f64 {
+pub(crate) fn storage_used_percent(database_size_bytes: i64, storage_budget_bytes: i64) -> f64 {
     if storage_budget_bytes <= 0 {
         return 0.0;
     }

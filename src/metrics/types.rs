@@ -26,7 +26,7 @@ pub struct MetricsSummary {
     pub last_etl_run: Option<i64>,
     /// Current database size in bytes (`pg_database_size`).
     pub database_size_bytes: i64,
-    /// Configured storage budget in bytes (e.g. Neon free tier's 0.5 GB cap).
+    /// Configured storage budget in bytes (e.g. Neon free tier's 1 GiB cap).
     pub storage_budget_bytes: i64,
     /// `database_size_bytes` as a percentage of `storage_budget_bytes`.
     pub storage_used_percent: f64,
@@ -36,8 +36,12 @@ pub struct MetricsSummary {
 }
 
 /// Storage budget assumed when a deployment doesn't override it — Neon free
-/// tier's 0.5 GB limit.
-pub const DEFAULT_STORAGE_BUDGET_BYTES: i64 = 512 * 1024 * 1024;
+/// tier's limit of 1 GiB per project.
+pub const DEFAULT_STORAGE_BUDGET_BYTES: i64 = 1024 * 1024 * 1024;
+
+/// Share of the storage budget at which the dashboard marks storage and the
+/// pipeline warns on Discord. Neon rejects inserts at 100%.
+pub const STORAGE_WARNING_THRESHOLD_PERCENT: f64 = 80.0;
 
 impl Default for MetricsSummary {
     fn default() -> Self {

@@ -5,13 +5,16 @@
 use axum::{
     Router,
     extract::State,
-    http::StatusCode,
+    http::{HeaderName, StatusCode, request::Parts},
     middleware,
     routing::{get, post},
 };
-use axum_governor::{GovernorConfigBuilder, GovernorLayer, Quota, extractor::PeerIp};
+use axum_governor::{
+    ExtractionError, GovernorConfigBuilder, GovernorLayer, KeyExtractor, KeyOutcome, Quota,
+    extractor::PeerIp,
+};
 use axum_helmet::Helmet;
-use real::RealIpLayer;
+use std::net::{IpAddr, Ipv6Addr};
 use std::num::NonZeroU32;
 use std::time::Duration;
 use tower_http::{
@@ -31,19 +34,50 @@ use crate::api;
 use crate::settings::ServerConfig;
 
 use super::middleware::{
-    api_cache_control, cors_middleware, health_check_handler, metrics_middleware_wrapper,
+    add_default_cache_control, cors_middleware, health_check_handler, metrics_middleware_wrapper,
     static_cache_control,
 };
 use super::state::AppState;
 
+/// Keeps the /56 network of an IPv6 address, as `PeerIp` does, so that one
+/// client cannot get a new quota by changing its host bits.
+const CLIENT_IPV6_NETWORK_MASK: u128 = u128::MAX << (128 - 56);
+
+/// Keys the rate limiter on the address in the trusted proxy header. Uses the
+/// peer address when no header is configured or the request has no valid one.
+#[derive(Clone)]
+struct TrustedHeaderOrPeerIp {
+    client_ip_header_name: Option<HeaderName>,
+}
+
+impl KeyExtractor for TrustedHeaderOrPeerIp {
+    type Key = IpAddr;
+
+    fn requires_connect_info(&self) -> bool {
+        true
+    }
+
+    fn extract(&self, parts: &Parts) -> Result<KeyOutcome<Self::Key>, ExtractionError> {
+        let header_address = self
+            .client_ip_header_name
+            .as_ref()
+            .and_then(|header_name| parts.headers.get(header_name))
+            .and_then(|header_value| header_value.to_str().ok())
+            .and_then(|header_text| header_text.parse::<IpAddr>().ok());
+        match header_address {
+            Some(IpAddr::V6(address)) => Ok(KeyOutcome::new(IpAddr::V6(Ipv6Addr::from(
+                u128::from(address) & CLIENT_IPV6_NETWORK_MASK,
+            )))),
+            Some(address) => Ok(KeyOutcome::new(address)),
+            None => PeerIp::default().extract(parts),
+        }
+    }
+}
+
 /// Builds the main application router with all middleware and routes.
 #[allow(clippy::too_many_lines)]
 pub fn build_router(state: AppState, timeout: Duration, server_config: ServerConfig) -> Router {
-    // API router with cache control
-    let api_router = Router::new()
-        .merge(api::routes::api_router())
-        .layer(middleware::from_fn(api_cache_control))
-        .with_state(state.clone());
+    let api_router = api::routes::api_router().with_state(state.clone());
 
     // Static file service
     let static_service = tower::ServiceBuilder::new()
@@ -56,22 +90,22 @@ pub fn build_router(state: AppState, timeout: Duration, server_config: ServerCon
 
     // Build CSP policy
     let csp = helmet_core::ContentSecurityPolicy::new()
+        .default_src(vec!["'self'"])
+        .object_src(vec!["'none'"])
+        .base_uri(vec!["'self'"])
+        .frame_ancestors(vec!["'none'"])
         .script_src(vec![
             "'self'",
             "'unsafe-inline'",
-            "https://cdn.tailwindcss.com",
             "https://cdn.jsdelivr.net",
-            "https://unpkg.com/lucide@0.577.0",
-            "https://unpkg.com/htmx.org@2.0.10",
-            "https://unpkg.com/htmx-ext-sse@2.2.2",
-            "https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js.map",
+            "https://unpkg.com/htmx.org@2.0.10/dist/htmx.min.js",
+            "https://unpkg.com/htmx-ext-sse@2.2.2/sse.js",
         ])
         .style_src(vec![
             "'self'",
             "'unsafe-inline'",
-            "https://cdn.tailwindcss.com",
             "https://fonts.googleapis.com",
-            "https://cdn.jsdelivr.net/npm/flatpickr/dist/flatpickr.min.css",
+            "https://cdn.jsdelivr.net/npm/flatpickr@4.6.13/dist/flatpickr.min.css",
         ])
         .font_src(vec![
             "'self'",
@@ -81,11 +115,25 @@ pub fn build_router(state: AppState, timeout: Duration, server_config: ServerCon
         .img_src(vec!["'self'", "data:", "https:"])
         .connect_src(vec!["'self'", "ws:", "wss:"]);
 
-    let helmet = Helmet::new().add(csp);
+    let helmet = Helmet::new()
+        .add(csp)
+        .add(helmet_core::StrictTransportSecurity::new())
+        .add(helmet_core::XContentTypeOptions::nosniff())
+        .add(helmet_core::XFrameOptions::deny())
+        .add(helmet_core::ReferrerPolicy::strict_origin_when_cross_origin());
+
+    let client_key_extractor = TrustedHeaderOrPeerIp {
+        client_ip_header_name: server_config.client_ip_header_name.as_deref().map(|name| {
+            name.parse()
+                .expect("client_ip_header_name must be a valid header name")
+        }),
+    };
 
     let cfg = GovernorConfigBuilder::default()
-        .with_extractor(PeerIp::default())
+        .with_extractor(client_key_extractor.clone())
         .expect_connect_info()
+        // The Docker health check must not be refused.
+        .whitelist_paths(["/api/health"])
         .quota_default(Quota::requests_per_minute(
             NonZeroU32::new(server_config.rate_limit_requests)
                 .expect("rate_limit_requests must be non-zero"),
@@ -96,7 +144,7 @@ pub fn build_router(state: AppState, timeout: Duration, server_config: ServerCon
     // Tighter quota for the internal ingest webhook: it has a single trusted
     // caller (the ETL job), not public traffic.
     let internal_events_cfg = GovernorConfigBuilder::default()
-        .with_extractor(PeerIp::default())
+        .with_extractor(client_key_extractor)
         .expect_connect_info()
         .quota_default(Quota::requests_per_minute(
             NonZeroU32::new(server_config.internal_event_rate_limit_requests)
@@ -117,11 +165,7 @@ pub fn build_router(state: AppState, timeout: Duration, server_config: ServerCon
         .with_state(state.clone());
 
     Router::new()
-        .layer(RealIpLayer::default())
-        .layer(GovernorLayer::new(cfg))
         .route("/", get(crate::api::handlers::render_dashboard))
-        .route("/health", get(health_check_handler))
-        .merge(internal_events_router)
         .nest("/api", api_router)
         .nest("/dashboard", crate::api::routes::dashboard_router())
         .route("/metrics", get(crate::metrics::get_metrics))
@@ -136,17 +180,15 @@ pub fn build_router(state: AppState, timeout: Duration, server_config: ServerCon
                 .await
             }),
         )
+        // `route_layer` covers only the routes above it. What follows is not
+        // counted: the health check, the webhook with its own quota and the
+        // static files.
+        .route_layer(GovernorLayer::new(cfg))
+        .route("/health", get(health_check_handler))
+        .merge(internal_events_router)
         .fallback_service(static_service)
         // Security: Limit request body size to 1MB to prevent DoS
         .layer(RequestBodyLimitLayer::new(1024 * 1024))
-        .layer(
-            helmet
-                .into_layer()
-                .map_err(|e| {
-                    std::io::Error::other(format!("Failed to initialize Axum-Helmet layer: {}", e))
-                })
-                .expect("Failed to initialize Helmet layer"),
-        )
         .layer(TraceLayer::new_for_http())
         // `text/event-stream` is excluded: gzip buffers output until a block
         // is full, which stalls the hazard SSE stream instead of flushing
@@ -163,5 +205,45 @@ pub fn build_router(state: AppState, timeout: Duration, server_config: ServerCon
             StatusCode::GATEWAY_TIMEOUT,
             timeout,
         ))
+        .layer(
+            helmet
+                .into_layer()
+                .map_err(|e| {
+                    std::io::Error::other(format!("Failed to initialize Axum-Helmet layer: {}", e))
+                })
+                .expect("Failed to initialize Helmet layer"),
+        )
+        .layer(middleware::from_fn(add_default_cache_control))
         .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::extract::ConnectInfo;
+    use axum::http::Request;
+    use std::net::SocketAddr;
+
+    #[test]
+    fn keys_on_the_header_only_when_one_is_configured() {
+        let peer_address = SocketAddr::from(([10, 0, 0, 1], 0));
+        let (mut parts, ()) = Request::builder()
+            .header("cf-connecting-ip", "2001:db8:1234:5678::1")
+            .body(())
+            .unwrap()
+            .into_parts();
+        parts.extensions.insert(ConnectInfo(peer_address));
+
+        let expected_address_by_header_name = [
+            (Some("cf-connecting-ip"), "2001:db8:1234:5600::"),
+            (None, "10.0.0.1"),
+        ];
+        for (header_name, expected_address) in expected_address_by_header_name {
+            let extractor = TrustedHeaderOrPeerIp {
+                client_ip_header_name: header_name.map(HeaderName::from_static),
+            };
+            let key = extractor.extract(&parts).unwrap().key;
+            assert_eq!(key, expected_address.parse::<IpAddr>().unwrap());
+        }
+    }
 }

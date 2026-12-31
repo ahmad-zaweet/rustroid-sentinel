@@ -1,9 +1,10 @@
 //! ETL runs endpoint handlers.
 
-use axum::{Json, extract::Query, extract::State};
+use axum::{Json, extract::Query, extract::State, response::Response};
 use serde::Deserialize;
 use tracing::{error, info};
 
+use super::build_uncacheable_database_error_response;
 use crate::api::templates::EtlRunsTemplate;
 use crate::api::types::{ApiResponse, EtlRunsResponse};
 use crate::server::AppState;
@@ -30,7 +31,9 @@ fn default_page_size() -> u32 {
 /// GET /api/etl-runs
 ///
 /// Returns recent ETL run history (API endpoint).
-pub async fn etl_runs(State(state): State<AppState>) -> Json<ApiResponse<EtlRunsResponse>> {
+pub async fn etl_runs(
+    State(state): State<AppState>,
+) -> Result<Json<ApiResponse<EtlRunsResponse>>, Response> {
     info!("ETL runs requested");
 
     let runs = match state
@@ -39,15 +42,15 @@ pub async fn etl_runs(State(state): State<AppState>) -> Json<ApiResponse<EtlRuns
         .await
     {
         Ok(r) => r,
-        Err(e) => {
-            error!("Failed to fetch ETL runs: {}", e);
-            return Json(ApiResponse::error_message(format!("Database error: {}", e)));
+        Err(error) => {
+            error!("Failed to fetch ETL runs: {}", error);
+            return Err(build_uncacheable_database_error_response());
         }
     };
 
-    Json(ApiResponse::success(EtlRunsResponse {
+    Ok(Json(ApiResponse::success(EtlRunsResponse {
         runs: runs.as_ref().clone(),
-    }))
+    })))
 }
 
 /// GET /dashboard/etl-runs

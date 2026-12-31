@@ -6,6 +6,7 @@ use chrono::NaiveDate;
 use rustroid_sentinel::api::cursor::{CatalogCursor, CursorValue};
 use rustroid_sentinel::api::types::{CatalogSortKey, SortDir};
 use rustroid_sentinel::database::catalog::{CatalogListParams, CatalogRepository};
+use rustroid_sentinel::database::repository::AsteroidRepository;
 
 /// Inserts a minimal asteroid row and returns its id.
 async fn seed_asteroid(
@@ -60,6 +61,7 @@ async fn seed_approach(db: &TestDatabase, asteroid_id: uuid::Uuid, date: NaiveDa
     .bind("Low")
     .execute(db.pool())
     .await?;
+    AsteroidRepository::update_latest_approach_dates_and_count_rows(db.pool()).await?;
     Ok(())
 }
 

@@ -2,7 +2,7 @@
 log_level = "info"
 
 [etl]
-internal_events_url = "http://localhost:8080/internal/events"
+internal_events_url = "http://localhost:8000/internal/events"
 
 [server.cache]
 enabled = true

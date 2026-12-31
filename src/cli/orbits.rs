@@ -49,6 +49,10 @@ pub struct OrbitsArgs {
     /// Re-fetch orbital elements for every asteroid, ignoring `orbit_checked_at`.
     #[arg(long)]
     pub recompute: bool,
+    /// Most asteroids to look up in this run. Without it, every due asteroid
+    /// is looked up.
+    #[arg(long)]
+    pub max_lookup_count: Option<usize>,
 }
 
 /// One completed (or panicked) SBDB lookup task's outcome.
@@ -107,10 +111,10 @@ pub async fn execute(args: OrbitsArgs, settings: RustroidSentinelConfig) -> Resu
     // front — every asteroid in the catalog is a candidate here (unlike
     // `sentry`'s hazard-flagged subset), so memory use would otherwise scale
     // with the whole catalog for no reason.
-    let candidates = Box::pin(AsteroidRepository::stream_asteroids_needing_orbit_check(
-        db_pool.pool(),
-        stale_before,
-    ));
+    let candidates = Box::pin(
+        AsteroidRepository::stream_asteroids_needing_orbit_check(db_pool.pool(), stale_before)
+            .take(args.max_lookup_count.unwrap_or(usize::MAX)),
+    );
 
     let summary = run_orbit_checks(db_pool.pool(), &settings, candidates).await?;
 

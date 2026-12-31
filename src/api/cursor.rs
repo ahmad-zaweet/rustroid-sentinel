@@ -129,7 +129,9 @@ mod tests {
         let cursor = CatalogCursor {
             sort: CatalogSortKey::Diameter,
             sort_dir: SortDir::Desc,
-            value: CursorValue::Diameter(1.234),
+            // Without `float_roundtrip`, `serde_json` reads this value back
+            // one bit off, and keyset pagination repeats or skips rows.
+            value: CursorValue::Diameter(0.36050000000000004),
             id: Uuid::new_v4(),
         };
 

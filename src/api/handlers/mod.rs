@@ -12,6 +12,25 @@ pub mod internal_events;
 pub mod stats;
 pub mod velocity;
 
+use axum::{
+    Json,
+    http::header::CACHE_CONTROL,
+    response::{IntoResponse, Response},
+};
+
+use crate::api::types::ApiResponse;
+use crate::server::middleware::NO_STORE_CACHE_CONTROL;
+
+/// All that a client learns about a failed query. The handler logs the cause.
+const DATABASE_ERROR_MESSAGE: &str = "Database error";
+
+/// A failed query still answers 200 with `success: false`, so only this header
+/// stops a client from caching the failure.
+fn build_uncacheable_database_error_response() -> Response {
+    let body = ApiResponse::<()>::error_message(DATABASE_ERROR_MESSAGE.to_string());
+    ([(CACHE_CONTROL, NO_STORE_CACHE_CONTROL)], Json(body)).into_response()
+}
+
 // Re-export handlers for backward compatibility
 pub use approaches::approaches;
 pub use catalog::{

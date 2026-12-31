@@ -95,15 +95,26 @@ batch_size = 100
 # Webhook the `load` command POSTs newly-inserted hazardous approaches to,
 # so the SSE dashboard updates without polling. Leave unset to skip
 # publishing (the database remains the source of truth either way).
-# internal_events_url = "http://localhost:8080/internal/events"
+# internal_events_url = "http://localhost:8000/internal/events"
 
 [server]
 # Timeout for incoming client requests before Axum closes the connection.
 request_timeout_seconds = 300
 # The total number of requests permitted globally per rate limit period.
-rate_limit_requests = 2
+rate_limit_requests = 100
 # The sliding window period (in seconds) for rate limits.
 rate_limit_period_seconds = 60
+# Header in which a trusted reverse proxy puts the visitor's address. Set it
+# only behind such a proxy, because a direct client can fake the header. On
+# Render: SERVICE__SERVER__CLIENT_IP_HEADER_NAME=cf-connecting-ip
+# client_ip_header_name = "cf-connecting-ip"
+# Origins that may call the server from a browser. A request with any other
+# Origin header gets 403, so list the public address of the deployment.
+allowed_cors_origins = [
+    "https://rustroid-sentinel.onrender.com",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+]
 # Maximum concurrent /api/events/hazards SSE subscribers.
 max_hazard_subscribers = 100
 # Rate limit for POST /internal/events (single trusted caller, tighter bucket).

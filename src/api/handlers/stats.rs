@@ -1,8 +1,9 @@
 //! Stats endpoint handler.
 
-use axum::{Json, extract::State};
+use axum::{Json, extract::State, response::Response};
 use tracing::{error, info};
 
+use super::build_uncacheable_database_error_response;
 use crate::api::types::{ApiResponse, StatsResponse};
 use crate::server::AppState;
 
@@ -10,16 +11,18 @@ use crate::server::AppState;
 ///
 /// Returns a high-level summary of asteroid statistics and recent approaches.
 #[allow(clippy::cognitive_complexity)]
-pub async fn stats(State(state): State<AppState>) -> Json<ApiResponse<StatsResponse>> {
+pub async fn stats(
+    State(state): State<AppState>,
+) -> Result<Json<ApiResponse<StatsResponse>>, Response> {
     info!("Stats requested");
     let start = std::time::Instant::now();
 
     // Get dashboard statistics
     let stats = match state.dashboard_cache.get_stats(&state.db_pool).await {
         Ok(s) => s,
-        Err(e) => {
-            error!("Failed to fetch dashboard stats: {}", e);
-            return Json(ApiResponse::error_message(format!("Database error: {}", e)));
+        Err(error) => {
+            error!("Failed to fetch dashboard stats: {}", error);
+            return Err(build_uncacheable_database_error_response());
         }
     };
 
@@ -30,9 +33,9 @@ pub async fn stats(State(state): State<AppState>) -> Json<ApiResponse<StatsRespo
         .await
     {
         Ok(a) => a,
-        Err(e) => {
-            error!("Failed to fetch recent approaches: {}", e);
-            return Json(ApiResponse::error_message(format!("Database error: {}", e)));
+        Err(error) => {
+            error!("Failed to fetch recent approaches: {}", error);
+            return Err(build_uncacheable_database_error_response());
         }
     };
 
@@ -43,9 +46,9 @@ pub async fn stats(State(state): State<AppState>) -> Json<ApiResponse<StatsRespo
         .await
     {
         Ok(v) => v,
-        Err(e) => {
-            error!("Failed to fetch velocity data: {}", e);
-            return Json(ApiResponse::error_message(format!("Database error: {}", e)));
+        Err(error) => {
+            error!("Failed to fetch velocity data: {}", error);
+            return Err(build_uncacheable_database_error_response());
         }
     };
 
@@ -60,5 +63,5 @@ pub async fn stats(State(state): State<AppState>) -> Json<ApiResponse<StatsRespo
         velocity_data: velocity_data.as_ref().clone(),
     };
 
-    Json(ApiResponse::success(response))
+    Ok(Json(ApiResponse::success(response)))
 }

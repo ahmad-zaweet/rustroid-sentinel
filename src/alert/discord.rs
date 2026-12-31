@@ -56,8 +56,11 @@
 use crate::alert::approach_message::build_approach_message;
 use crate::alert::components::is_usable_button_url;
 use crate::alert::error::AlertError;
+use crate::alert::storage_warning_message::build_storage_warning_message;
 use crate::alert::weekly_report_message::build_weekly_report_message;
 use crate::database::report::WeeklyReportSummary;
+use crate::metrics::prometheus::storage_used_percent;
+use crate::metrics::types::{DEFAULT_STORAGE_BUDGET_BYTES, STORAGE_WARNING_THRESHOLD_PERCENT};
 use crate::settings::{DEFAULT_SENTINEL_BASE_URL, DiscordConfig};
 use tracing::{error, info, warn};
 
@@ -319,6 +322,32 @@ impl DiscordClient {
 
         Ok(())
     }
+
+    /// Sends a storage warning when the database has reached
+    /// [`STORAGE_WARNING_THRESHOLD_PERCENT`] of its budget.
+    ///
+    /// Sends nothing below that, or when the webhook URL is empty.
+    ///
+    /// # Errors
+    ///
+    /// - [`AlertError::RateLimited`] when Discord answers HTTP 429.
+    /// - [`AlertError::ServiceUnavailable`] on a network failure or HTTP 5xx.
+    /// - [`AlertError::DiscordRejected`] on any other non-success status.
+    pub async fn send_storage_warning_when_nearly_full(
+        &self,
+        database_size_bytes: i64,
+    ) -> Result<(), AlertError> {
+        let used_percent = storage_used_percent(database_size_bytes, DEFAULT_STORAGE_BUDGET_BYTES);
+        if used_percent < STORAGE_WARNING_THRESHOLD_PERCENT || self.config.webhook_url.is_empty() {
+            return Ok(());
+        }
+
+        let message = build_storage_warning_message(database_size_bytes, &self.sentinel_base_url);
+        self.post_webhook_message(&message).await?;
+        warn!(used_percent, "Sent Discord storage warning");
+
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -362,6 +391,34 @@ mod tests {
                 DEFAULT_SENTINEL_BASE_URL
             );
         }
+    }
+
+    #[tokio::test]
+    async fn test_storage_warning_is_sent_only_from_the_threshold() {
+        let webhook_server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(204))
+            .mount(&webhook_server)
+            .await;
+        let client = DiscordClient::new(DiscordConfig {
+            webhook_url: webhook_server.uri(),
+            timeout_seconds: 30,
+            max_retries: 3,
+            sentinel_base_url: DEFAULT_SENTINEL_BASE_URL.to_string(),
+        });
+
+        for used_percent in [79, 81] {
+            client
+                .send_storage_warning_when_nearly_full(
+                    DEFAULT_STORAGE_BUDGET_BYTES / 100 * used_percent,
+                )
+                .await
+                .unwrap();
+        }
+
+        let requests = webhook_server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(String::from_utf8_lossy(&requests[0].body).contains("81% full"));
     }
 
     #[tokio::test]

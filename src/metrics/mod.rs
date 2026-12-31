@@ -115,7 +115,7 @@ async fn get_database_metrics(pool: &sqlx::PgPool) -> types::DatabaseMetrics {
     }
 
     if let Ok(timestamp) = sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
-        "SELECT completed_at FROM etl_events WHERE status = 'success' ORDER BY completed_at DESC LIMIT 1",
+        "SELECT completed_at FROM etl_events WHERE status = 'completed' ORDER BY completed_at DESC LIMIT 1",
     )
     .fetch_one(pool)
     .await

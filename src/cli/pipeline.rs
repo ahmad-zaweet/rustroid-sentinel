@@ -7,11 +7,12 @@
 //! is the entry point the scheduler should call instead of invoking the
 //! individual subcommands separately.
 //!
-//! The two enrichment stages are scoped to only the asteroids newly inserted
-//! by this run's `load` stage (not a full-catalog staleness sweep — that
-//! stays a separately-scheduled job) and are non-fatal: a JPL Sentry/SBDB
-//! outage is logged and skipped rather than aborting the pipeline, since
-//! neither is essential to the ETL run's core data being correct.
+//! The Sentry stage re-checks every Sentry asteroid that is due. The orbit
+//! stage looks up the asteroids newly inserted by this run's `load` stage,
+//! then a capped number of the ones that are due, because SBDB blocks heavy
+//! use. Both stages are non-fatal: a JPL outage is logged and skipped rather
+//! than aborting the pipeline, since neither is essential to the ETL run's
+//! core data being correct.
 //!
 //! The alert stage runs after enrichment on purpose. Each approach is alerted
 //! once, so an alert sent before the Torino/Palermo scales are stored would
@@ -24,19 +25,23 @@ use std::path::PathBuf;
 use tracing::{info, warn};
 use uuid::Uuid;
 
+use crate::alert::discord::DiscordClient;
 use crate::cli::alert;
 use crate::cli::extract::{self, ExtractArgs};
 use crate::cli::load::{self, LoadArgs};
-use crate::cli::orbits;
+use crate::cli::orbits::{self, OrbitsArgs};
 use crate::cli::prune::{self, PruneArgs};
 use crate::cli::report::{self, ReportArgs};
-use crate::cli::sentry;
+use crate::cli::sentry::{self, SentryArgs};
 use crate::cli::transform::{self, TransformArgs};
 use crate::cli::vectorize::{self, VectorizeArgs};
+use crate::database::DatabasePool;
 use crate::settings::RustroidSentinelConfig;
 
 const RAW_DIR: &str = "data/raw";
 const TRANSFORMED_DIR: &str = "data/transformed";
+/// Due asteroids whose orbit one run looks up, besides the new ones.
+const ORBIT_SWEEP_MAX_LOOKUP_COUNT: usize = 100;
 
 /// Arguments for the `pipeline` CLI subcommand.
 #[derive(Args, Debug, Default)]
@@ -64,15 +69,41 @@ pub struct PipelineArgs {
 /// Returns an error if extract, transform, load, prune, vectorize, alert, or
 /// report fails.
 pub async fn execute(args: PipelineArgs, settings: RustroidSentinelConfig) -> Result<()> {
+    let outcome = execute_all_stages(&args, &settings).await;
+    // The stages after `load` change data too, even when a later one fails,
+    // so the server must drop what it cached in the meantime.
+    load::publish_hazard_events(&settings, &[]).await;
+    // Checked after a failure too: a full database is what makes `load` fail.
+    if let Err(error) = warn_when_storage_is_nearly_full(&settings).await {
+        warn!(error = %format_args!("{error:#}"), "pipeline: storage check failed");
+    }
+    outcome
+}
+
+/// Sends a Discord warning when the database is close to its storage budget.
+async fn warn_when_storage_is_nearly_full(settings: &RustroidSentinelConfig) -> Result<()> {
+    let db_pool = DatabasePool::new(&settings.database).await?;
+    let database_size_bytes: i64 =
+        sqlx::query_scalar("SELECT pg_database_size(current_database())")
+            .fetch_one(db_pool.pool())
+            .await?;
+    DiscordClient::new(settings.discord.clone())
+        .send_storage_warning_when_nearly_full(database_size_bytes)
+        .await?;
+    Ok(())
+}
+
+/// Executes the stages in order, stopping at the first fatal failure.
+async fn execute_all_stages(args: &PipelineArgs, settings: &RustroidSentinelConfig) -> Result<()> {
     let today = Utc::now().date_naive();
 
-    stage_extract(&settings, today).await?;
+    stage_extract(settings, today).await?;
     stage_transform().await?;
-    let new_asteroid_ids = stage_load(&settings).await?;
-    stage_enrichment(&settings, new_asteroid_ids).await;
-    stage_prune_vectorize(&settings).await?;
-    stage_alert(&settings).await?;
-    stage_report(&args, settings, today).await?;
+    let new_asteroid_ids = stage_load(settings).await?;
+    stage_enrichment(settings, new_asteroid_ids).await;
+    stage_prune_vectorize(settings).await?;
+    stage_alert(settings).await?;
+    stage_report(args, settings.clone(), today).await?;
 
     info!("Pipeline completed successfully");
     Ok(())
@@ -122,21 +153,17 @@ async fn stage_load(settings: &RustroidSentinelConfig) -> Result<Vec<Uuid>> {
         .context("pipeline: load stage failed")
 }
 
-/// Stages 4-5/9. JPL Sentry and SBDB enrichment for the newly-loaded
-/// asteroids. Both are non-fatal: an outage is logged and skipped rather
-/// than aborting the pipeline.
+/// Stages 4-5/9. JPL Sentry and SBDB enrichment. Both are non-fatal: an
+/// outage is logged and skipped rather than aborting the pipeline.
 async fn stage_enrichment(settings: &RustroidSentinelConfig, new_asteroid_ids: Vec<Uuid>) {
-    stage_sentry_enrichment(settings, new_asteroid_ids.clone()).await;
+    stage_sentry_enrichment(settings).await;
     stage_orbit_enrichment(settings, new_asteroid_ids).await;
 }
 
 /// Stage 4/9. JPL Sentry enrichment; logged and skipped on failure.
-async fn stage_sentry_enrichment(settings: &RustroidSentinelConfig, new_asteroid_ids: Vec<Uuid>) {
-    info!(
-        count = new_asteroid_ids.len(),
-        "Pipeline stage 4/9: sentry-scale enrichment"
-    );
-    if let Err(error) = sentry::execute_for_ids(settings.clone(), new_asteroid_ids).await {
+async fn stage_sentry_enrichment(settings: &RustroidSentinelConfig) {
+    info!("Pipeline stage 4/9: sentry-scale enrichment");
+    if let Err(error) = sentry::execute(SentryArgs::default(), settings.clone()).await {
         warn!(error = %format_args!("{error:#}"), "pipeline: sentry enrichment stage failed, continuing");
     }
 }
@@ -149,6 +176,13 @@ async fn stage_orbit_enrichment(settings: &RustroidSentinelConfig, new_asteroid_
     );
     if let Err(error) = orbits::execute_for_ids(settings.clone(), new_asteroid_ids).await {
         warn!(error = %format_args!("{error:#}"), "pipeline: orbit enrichment stage failed, continuing");
+    }
+    let sweep_args = OrbitsArgs {
+        recompute: false,
+        max_lookup_count: Some(ORBIT_SWEEP_MAX_LOOKUP_COUNT),
+    };
+    if let Err(error) = orbits::execute(sweep_args, settings.clone()).await {
+        warn!(error = %format_args!("{error:#}"), "pipeline: orbit sweep failed, continuing");
     }
 }
 

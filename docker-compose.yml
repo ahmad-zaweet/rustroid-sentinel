@@ -7,6 +7,7 @@ services:
       - SERVICE__DATABASE__URL=postgres://postgres:password@rustroid-sentinel-db:5432/rustroid
       - SERVICE__NASA__API_KEY=DEMO_KEY
       - RUN_ENV=development
+      - INTERNAL_EVENT_TOKEN=${INTERNAL_EVENT_TOKEN:-local-development-token}
     depends_on:
       rustroid-sentinel-db:
         condition: service_healthy

@@ -1,4 +1,4 @@
-FROM lukemathwalker/cargo-chef:0.1.78-rust-1.100-alpine3.24 AS chef
+FROM lukemathwalker/cargo-chef:0.1.78-rust-1.100-alpine3.25 AS chef
 
 WORKDIR /app
 
@@ -27,7 +27,9 @@ FROM chef AS builder
 COPY --from=planner /app/recipe.json ./recipe.json
 
 # Cook dependencies only (this layer is cached by buildx)
-RUN cargo chef cook --release --locked --recipe-path recipe.json
+# The sources are empty stubs here, so cargo would report every dependency
+# as unused. The application build below still reports warnings.
+RUN CARGO_BUILD_WARNINGS=allow cargo chef cook --release --locked --recipe-path recipe.json
 
 # Copy source code and required assets for compile-time includes
 COPY src ./src
@@ -46,7 +48,7 @@ RUN apk add --no-cache nodejs npm && npm ci && FORCE_COLOR=1 npm run build:css
 RUN cargo build --release --locked
 
 ### Step 3 - Run
-FROM alpine:3.24 AS runtime
+FROM alpine:3.25 AS runtime
 WORKDIR /app
 
 # Copy the binary. Templates and migrations are compiled into it.

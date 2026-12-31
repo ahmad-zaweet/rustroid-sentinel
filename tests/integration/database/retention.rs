@@ -117,6 +117,14 @@ async fn test_count_and_prune_approaches_by_age() -> Result<()> {
         .await?;
     assert_eq!(remaining, 1, "recent approach must survive pruning");
 
+    // The seeds bypass `load`, so only `prune` can have set the date.
+    let (latest_approach_date,): (Option<chrono::NaiveDate>,) =
+        sqlx::query_as("SELECT latest_approach_date FROM asteroids WHERE id = $1")
+            .bind(asteroid_id)
+            .fetch_one(db.pool())
+            .await?;
+    assert_eq!(latest_approach_date, Some(recent_date));
+
     // Idempotent: pruning again finds nothing left to delete.
     let second_pass = RetentionRepository::prune(db.pool(), &config).await?;
     assert_eq!(second_pass.approaches, 0);

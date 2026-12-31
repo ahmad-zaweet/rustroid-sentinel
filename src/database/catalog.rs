@@ -6,6 +6,7 @@ use crate::api::types::{
     ApproachRecord, AsteroidCatalogRecord, AsteroidDetailRecord, CatalogSortKey, SortDir,
 };
 use chrono::NaiveDate;
+use pgvector::Vector;
 use sqlx::PgPool;
 use sqlx::Postgres;
 use sqlx::QueryBuilder;
@@ -62,7 +63,7 @@ pub struct CatalogListParams<'a> {
 /// null rows to jump from the end to the start of the page.
 fn push_order_by(query: &mut QueryBuilder<Postgres>, sort: CatalogSortKey, dir: SortDir) {
     let (column, nullable) = match sort {
-        CatalogSortKey::ApproachActivity => ("aa.latest_approach_date", true),
+        CatalogSortKey::ApproachActivity => ("ast.latest_approach_date", true),
         CatalogSortKey::Name => ("ast.name", false),
         CatalogSortKey::Diameter => ("ast.estimated_diameter_avg_km", false),
         CatalogSortKey::Torino => ("ast.torino_scale", true),
@@ -87,7 +88,7 @@ fn push_keyset_predicate(query: &mut QueryBuilder<Postgres>, cursor: &CatalogCur
         CursorValue::Date(value) => {
             push_nullable_keyset(
                 query,
-                "aa.latest_approach_date",
+                "ast.latest_approach_date",
                 cursor.sort_dir,
                 *value,
                 cursor.id,
@@ -180,7 +181,7 @@ fn push_not_null_keyset<'q, T>(
     query.push_bind(value);
     query.push(format!(" AND ast.id {cmp} "));
     query.push_bind(id);
-    query.push(")");
+    query.push("))");
 }
 
 /// Read-only repository backing the asteroid catalog.
@@ -206,11 +207,6 @@ impl CatalogRepository {
 
         let mut query: QueryBuilder<sqlx::Postgres> = QueryBuilder::new(
             r#"
-            WITH approach_activity AS (
-                SELECT asteroid_id, MAX(close_approach_date) AS latest_approach_date
-                FROM approaches
-                GROUP BY asteroid_id
-            )
             SELECT
                 ast.id,
                 ast.neo_reference_id,
@@ -222,9 +218,8 @@ impl CatalogRepository {
                 ast.palermo_scale,
                 o.orbit_class,
                 o.spectral_class,
-                aa.latest_approach_date
+                ast.latest_approach_date
             FROM asteroids ast
-            LEFT JOIN approach_activity aa ON aa.asteroid_id = ast.id
             LEFT JOIN asteroid_orbits o ON o.asteroid_id = ast.id
             WHERE 1=1
             "#,
@@ -316,11 +311,6 @@ impl CatalogRepository {
 
         let summary: Option<AsteroidCatalogRecord> = sqlx::query_as(
             r#"
-            WITH approach_activity AS (
-                SELECT asteroid_id, MAX(close_approach_date) AS latest_approach_date
-                FROM approaches
-                GROUP BY asteroid_id
-            )
             SELECT
                 ast.id,
                 ast.neo_reference_id,
@@ -332,9 +322,8 @@ impl CatalogRepository {
                 ast.palermo_scale,
                 o.orbit_class,
                 o.spectral_class,
-                aa.latest_approach_date
+                ast.latest_approach_date
             FROM asteroids ast
-            LEFT JOIN approach_activity aa ON aa.asteroid_id = ast.id
             LEFT JOIN asteroid_orbits o ON o.asteroid_id = ast.id
             WHERE ast.neo_reference_id = $1
             "#,
@@ -398,6 +387,27 @@ impl CatalogRepository {
         }))
     }
 
+    /// Returns one asteroid's id and embedding, if it has one.
+    ///
+    /// Fetched first so that the neighbor search gets the vector as a
+    /// parameter, which the HNSW index needs.
+    async fn fetch_embedding_by_neo_reference_id(
+        pool: &PgPool,
+        neo_reference_id: &str,
+    ) -> Result<Option<(Uuid, Vector)>, sqlx::Error> {
+        sqlx::query_as(
+            r#"
+            SELECT e.asteroid_id, e.embedding
+            FROM asteroid_embeddings e
+            JOIN asteroids ast ON ast.id = e.asteroid_id
+            WHERE ast.neo_reference_id = $1
+            "#,
+        )
+        .bind(neo_reference_id)
+        .fetch_optional(pool)
+        .await
+    }
+
     /// Fetches the nearest neighbors of one asteroid's embedding (M5).
     ///
     /// Returns `Ok(None)` if `neo_reference_id` doesn't match an asteroid, or
@@ -415,29 +425,14 @@ impl CatalogRepository {
     ) -> Result<Option<Vec<AsteroidCatalogRecord>>, sqlx::Error> {
         info!(neo_reference_id, "Fetching similar asteroids");
 
-        let self_embedding: Option<(Uuid,)> = sqlx::query_as(
-            r#"
-            SELECT e.asteroid_id
-            FROM asteroid_embeddings e
-            JOIN asteroids ast ON ast.id = e.asteroid_id
-            WHERE ast.neo_reference_id = $1
-            "#,
-        )
-        .bind(neo_reference_id)
-        .fetch_optional(pool)
-        .await?;
-
-        let Some((asteroid_id,)) = self_embedding else {
+        let Some((asteroid_id, embedding)) =
+            Self::fetch_embedding_by_neo_reference_id(pool, neo_reference_id).await?
+        else {
             return Ok(None);
         };
 
         let rows: Vec<AsteroidCatalogRecord> = sqlx::query_as(
             r#"
-            WITH approach_activity AS (
-                SELECT asteroid_id, MAX(close_approach_date) AS latest_approach_date
-                FROM approaches
-                GROUP BY asteroid_id
-            )
             SELECT
                 ast.id,
                 ast.neo_reference_id,
@@ -449,18 +444,17 @@ impl CatalogRepository {
                 ast.palermo_scale,
                 o.orbit_class,
                 o.spectral_class,
-                aa.latest_approach_date
+                ast.latest_approach_date
             FROM asteroid_embeddings e
-            JOIN asteroid_embeddings self_e ON self_e.asteroid_id = $1
             JOIN asteroids ast ON ast.id = e.asteroid_id
-            LEFT JOIN approach_activity aa ON aa.asteroid_id = ast.id
             LEFT JOIN asteroid_orbits o ON o.asteroid_id = ast.id
             WHERE e.asteroid_id != $1
-            ORDER BY e.embedding <-> self_e.embedding
-            LIMIT $2
+            ORDER BY e.embedding <-> $2
+            LIMIT $3
             "#,
         )
         .bind(asteroid_id)
+        .bind(embedding)
         .bind(limit)
         .fetch_all(pool)
         .await?;

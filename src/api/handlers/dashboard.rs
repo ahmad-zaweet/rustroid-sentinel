@@ -14,6 +14,7 @@ use crate::api::templates::{
 };
 use crate::api::types::TimePeriod;
 use crate::metrics::get_metrics_summary;
+use crate::metrics::types::STORAGE_WARNING_THRESHOLD_PERCENT;
 use crate::server::AppState;
 
 /// Deserialize empty strings as `None` for query parameters.
@@ -423,12 +424,10 @@ pub async fn refresh_metrics(State(state): State<AppState>) -> impl IntoResponse
         "text-hazard-low"
     };
 
-    // Thresholds mirror the storage-budget warning in the Neon serverless
-    // plan: 400 MB of a 512 MB budget (~78%) is the "warn" line.
     let storage_used_percent = metrics.0.storage_used_percent;
     let storage_class = if storage_used_percent > 90.0 {
         "text-hazard-critical"
-    } else if storage_used_percent > 78.0 {
+    } else if storage_used_percent >= STORAGE_WARNING_THRESHOLD_PERCENT {
         "text-hazard-high"
     } else {
         "text-hazard-low"

@@ -12,37 +12,72 @@ use axum::{
     http::StatusCode,
     response::{Html, IntoResponse, Response},
 };
+use std::collections::{HashMap, hash_map::DefaultHasher};
+use std::hash::{Hash, Hasher};
+use std::path::Path;
 
 /// Application version, from `CARGO_PKG_VERSION` — rendered in the footer
 /// of every full-page (non-partial) template.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Content hash of `static/css/dist.css`, computed once at startup.
-///
-/// `static_cache_control` sends `public, max-age=3600` for everything under
-/// `/static`, and `dist.css` is referenced by a fixed filename — without
-/// this, a CSS deploy would leave browsers serving the stale stylesheet for
-/// up to an hour against newly-changed markup. Appending the hash as a `?v=`
-/// query string on the `<link>` in `base.html` means a content change always
-/// produces a new URL, so the long `max-age` is safe. Falls back to
-/// `APP_VERSION` if the file can't be read (e.g. before the first
-/// `npm run build:css`).
-static CSS_VERSION: once_cell::sync::Lazy<String> = once_cell::sync::Lazy::new(|| {
-    std::fs::read("static/css/dist.css").map_or_else(
-        |_| APP_VERSION.to_string(),
-        |bytes| {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            bytes.hash(&mut hasher);
-            format!("{:x}", hasher.finish())
-        },
-    )
-});
+/// Directory the web server serves as the site root.
+const STATIC_DIRECTORY: &str = "static";
 
-/// Returns the cache-busting version string for `/css/dist.css`. See
-/// `CSS_VERSION`.
-pub fn css_version() -> &'static str {
-    &CSS_VERSION
+/// Content hash of every static file, by the URL path that serves it.
+///
+/// Computed once per process. A changed file gets a new URL, so a browser can
+/// keep a versioned asset for a year and still get the new one after a deploy.
+static ASSET_VERSION_BY_URL_PATH: once_cell::sync::Lazy<HashMap<String, String>> =
+    once_cell::sync::Lazy::new(|| {
+        let mut version_by_url_path = HashMap::new();
+        if let Err(error) =
+            collect_asset_versions(Path::new(STATIC_DIRECTORY), "", &mut version_by_url_path)
+        {
+            tracing::error!(%error, "Failed to hash static files, some asset URLs have no version");
+        }
+        version_by_url_path
+    });
+
+/// Adds the content hash of each file under `directory` to `version_by_url_path`.
+fn collect_asset_versions(
+    directory: &Path,
+    directory_url_path: &str,
+    version_by_url_path: &mut HashMap<String, String>,
+) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let url_path = format!(
+            "{directory_url_path}/{}",
+            entry.file_name().to_string_lossy()
+        );
+        if entry.file_type()?.is_dir() {
+            collect_asset_versions(&entry.path(), &url_path, version_by_url_path)?;
+        } else {
+            let mut hasher = DefaultHasher::new();
+            std::fs::read(entry.path())?.hash(&mut hasher);
+            version_by_url_path.insert(url_path, format!("{:x}", hasher.finish()));
+        }
+    }
+    Ok(())
+}
+
+/// Returns the URL that templates use for a static file, with its content hash.
+#[must_use]
+pub fn build_asset_url(url_path: &str) -> String {
+    ASSET_VERSION_BY_URL_PATH.get(url_path).map_or_else(
+        || url_path.to_string(),
+        |version| format!("{url_path}?v={version}"),
+    )
+}
+
+/// Returns whether a request names the current content of a static file.
+#[must_use]
+pub fn is_current_asset_url(url_path: &str, query: Option<&str>) -> bool {
+    ASSET_VERSION_BY_URL_PATH
+        .get(url_path)
+        .is_some_and(|version| {
+            query.and_then(|text| text.strip_prefix("v=")) == Some(version.as_str())
+        })
 }
 
 /// Askama template for the main dashboard index page.

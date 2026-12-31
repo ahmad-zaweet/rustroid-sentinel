@@ -25,3 +25,4 @@
 mod alerting;
 mod api;
 mod database;
+mod etl;

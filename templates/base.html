@@ -82,10 +82,10 @@
         />
 
         <!-- Favicon & Touch Icons -->
-        <link rel="icon" type="image/x-icon" href="/favicon.ico" />
-        <link rel="icon" type="image/png" sizes="32x32" href="/img/favicon-32x32.png" />
-        <link rel="icon" type="image/png" sizes="16x16" href="/img/favicon-16x16.png" />
-        <link rel="apple-touch-icon" sizes="180x180" href="/img/apple-touch-icon.png" />
+        <link rel="icon" type="image/x-icon" href="{{ crate::api::templates::build_asset_url("/favicon.ico") }}" />
+        <link rel="icon" type="image/png" sizes="32x32" href="{{ crate::api::templates::build_asset_url("/img/favicon-32x32.png") }}" />
+        <link rel="icon" type="image/png" sizes="16x16" href="{{ crate::api::templates::build_asset_url("/img/favicon-16x16.png") }}" />
+        <link rel="apple-touch-icon" sizes="180x180" href="{{ crate::api::templates::build_asset_url("/img/apple-touch-icon.png") }}" />
         <meta name="msapplication-TileColor" content="#020B15" />
 
         <!-- Structured Data (JSON-LD) -->
@@ -127,14 +127,14 @@
         />
 
         <!-- Third-party Flatpickr calendar base styles (overridden below in dist.css) -->
-        <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/flatpickr/dist/flatpickr.min.css" />
+        <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/flatpickr@4.6.13/dist/flatpickr.min.css" integrity="sha384-RkASv+6KfBMW9eknReJIJ6b3UnjKOKC5bOUaNgIY778NFbQ8MtWq9Lr/khUgqtTt" crossorigin="anonymous" />
 
         <!-- Compiled Tailwind & Basecoat CSS -->
-        <link rel="stylesheet" href="/css/dist.css?v={{ crate::api::templates::css_version() }}" />
+        <link rel="stylesheet" href="{{ crate::api::templates::build_asset_url("/css/dist.css") }}" />
 
         <!-- Core HTMX Scripts -->
-        <script src="https://unpkg.com/htmx.org@2.0.10"></script>
-        <script src="https://unpkg.com/htmx-ext-sse@2.2.2"></script>
+        <script src="https://unpkg.com/htmx.org@2.0.10/dist/htmx.min.js" integrity="sha384-H5SrcfygHmAuTDZphMHqBJLc3FhssKjG7w/CeCpFReSfwBWDTKpkzPP8c+cLsK+V" crossorigin="anonymous"></script>
+        <script src="https://unpkg.com/htmx-ext-sse@2.2.2/sse.js" integrity="sha384-fw+eTlCc7suMV/1w/7fr2/PmwElUIt5i82bi+qTiLXvjRXZ2/FkiTNA/w0MhXnGI" crossorigin="anonymous"></script>
 
         {% block head_extra %}{% endblock %}
     </head>
@@ -183,7 +183,7 @@
                     <!-- Header with Logo Mark -->
                     <div class="relative z-10 text-center mb-6">
                         <div class="inline-flex items-center justify-center w-16 h-16 rounded-full mb-4 shadow-[0_0_40px_rgba(124,58,237,0.55)] border border-purple-300/30 overflow-hidden bg-[#020B15]">
-                            <img src="/img/logo-mark.webp" alt="Rustroid Sentinel Logo" class="w-full h-full object-cover" />
+                            <img src="{{ crate::api::templates::build_asset_url("/img/logo-mark.webp") }}" alt="Rustroid Sentinel Logo" class="w-full h-full object-cover" />
                         </div>
 
                         <div class="flex items-center justify-center gap-3 mb-2">
@@ -283,24 +283,30 @@
         <!-- Third-party Chart.js for velocity trajectory -->
         <script
             src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js"
+            integrity="sha384-jb8JQMbMoBUzgWatfe6COACi2ljcDdZQ2OxczGA3bGNeWe+6DChMTBJemed7ZnvJ" crossorigin="anonymous"
             defer
         ></script>
 
         <!-- Third-party Flatpickr for the catalog date-range filter -->
-        <script src="https://cdn.jsdelivr.net/npm/flatpickr" defer></script>
         <script
-            src="https://cdn.jsdelivr.net/npm/flatpickr/dist/plugins/rangePlugin.js"
+            src="https://cdn.jsdelivr.net/npm/flatpickr@4.6.13/dist/flatpickr.min.js"
+            integrity="sha384-5JqMv4L/Xa0hfvtF06qboNdhvuYXUku9ZrhZh3bSk8VXF0A/RuSLHpLsSV9Zqhl6" crossorigin="anonymous"
+            defer
+        ></script>
+        <script
+            src="https://cdn.jsdelivr.net/npm/flatpickr@4.6.13/dist/plugins/rangePlugin.js"
+            integrity="sha384-xVVZahyDKmE4bAn31Qx5rsWQLzyYxJ0oP2FHy58nIjwyYCZbd3iyvB2debdwQMmg" crossorigin="anonymous"
             defer
         ></script>
 
         <!-- Basecoat UI vendored component JS (select, popover, etc.) -->
-        <script src="/js/vendor/basecoat.min.js" defer></script>
+        <script src="{{ crate::api::templates::build_asset_url("/js/vendor/basecoat.min.js") }}" defer></script>
 
         <!-- Sentinel Core Interactive Scripts -->
-        <script src="/js/dashboard.js" defer></script>
-        <script src="/js/welcome.js" defer></script>
-        <script src="/js/interactions.js" defer></script>
-        <script src="/js/date-range-picker.js" defer></script>
+        <script src="{{ crate::api::templates::build_asset_url("/js/dashboard.js") }}" defer></script>
+        <script src="{{ crate::api::templates::build_asset_url("/js/welcome.js") }}" defer></script>
+        <script src="{{ crate::api::templates::build_asset_url("/js/interactions.js") }}" defer></script>
+        <script src="{{ crate::api::templates::build_asset_url("/js/date-range-picker.js") }}" defer></script>
 
         {% block scripts_extra %}{% endblock %}
     </body>

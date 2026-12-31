@@ -4,8 +4,8 @@
 //! It uses [`axum`]'s router composition to organize endpoints by resource.
 
 use super::handlers;
-use crate::server::AppState;
-use axum::{Router, routing::get};
+use crate::server::{AppState, middleware::add_data_cache_control};
+use axum::{Router, middleware, routing::get};
 
 /// Creates the API router with all REST endpoints.
 ///
@@ -43,13 +43,10 @@ use axum::{Router, routing::get};
 /// # }
 /// ```
 pub fn api_router() -> Router<AppState> {
-    Router::new()
-        .route("/health", get(handlers::health))
+    let data_routes = Router::new()
         .route("/stats", get(handlers::stats))
         .route("/velocity", get(handlers::velocity))
         .route("/approaches", get(handlers::approaches))
-        .route("/etl-runs", get(handlers::etl_runs))
-        .route("/events/hazards", get(handlers::hazard_events_stream))
         .route("/asteroids", get(handlers::catalog_list))
         .route(
             "/asteroids/{neo_reference_id}",
@@ -59,6 +56,13 @@ pub fn api_router() -> Router<AppState> {
             "/asteroids/{neo_reference_id}/similar",
             get(handlers::catalog_similar),
         )
+        .route_layer(middleware::from_fn(add_data_cache_control));
+
+    Router::new()
+        .route("/health", get(handlers::health))
+        .route("/etl-runs", get(handlers::etl_runs))
+        .route("/events/hazards", get(handlers::hazard_events_stream))
+        .merge(data_routes)
 }
 
 /// Creates the dashboard router with HTMX partial endpoints.

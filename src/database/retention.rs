@@ -1,12 +1,13 @@
 //! Retention/pruning queries used by the `prune` CLI command.
 //!
 //! Bounds storage growth on capacity-limited databases (e.g. Neon free
-//! tier's 0.5 GB limit) by deleting old `approaches` rows and trimming the
+//! tier's 1 GiB limit) by deleting old `approaches` rows and trimming the
 //! `etl_events` audit log.
 
 use chrono::{DateTime, NaiveDate, Utc};
 use sqlx::PgPool;
 
+use crate::database::repository::AsteroidRepository;
 use crate::settings::RetentionConfig;
 
 /// Repository for data-retention operations.
@@ -92,6 +93,7 @@ impl RetentionRepository {
             .execute(pool)
             .await?
             .rows_affected();
+        AsteroidRepository::update_latest_approach_dates_and_count_rows(pool).await?;
 
         let etl_events = sqlx::query(
             r#"

@@ -171,8 +171,8 @@ pub struct VelocityDataPoint {
 
 /// ETL run record for monitoring.
 ///
-/// Tracks the execution history of ETL jobs, including timing,
-/// processing statistics, and any error messages.
+/// Tracks the execution history of ETL jobs, including timing and processing
+/// statistics. The failure reason stays in `etl_events` and is not served.
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct EtlRunRecord {
     /// Unique identifier for the ETL run.
@@ -189,8 +189,6 @@ pub struct EtlRunRecord {
     pub asteroids_processed: i32,
     /// Number of approach events inserted.
     pub approaches_processed: i32,
-    /// Error message if the job failed, `None` otherwise.
-    pub error_message: Option<String>,
 }
 
 impl EtlRunRecord {

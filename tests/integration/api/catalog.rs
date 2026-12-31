@@ -8,6 +8,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use chrono::NaiveDate;
+use rustroid_sentinel::database::repository::AsteroidRepository;
 use rustroid_sentinel::{
     api::routes::{api_router, dashboard_router},
     server::AppState,
@@ -24,6 +25,8 @@ fn test_app_state(db: &TestDatabase) -> AppState {
             rate_limit_period_seconds: 60,
             max_hazard_subscribers: 100,
             internal_event_rate_limit_requests: 30,
+            client_ip_header_name: None,
+            allowed_cors_origins: Vec::new(),
             cache: Default::default(),
         },
         env!("CARGO_PKG_VERSION").to_string(),
@@ -86,6 +89,7 @@ async fn seed_approach(db: &TestDatabase, asteroid_id: uuid::Uuid, date: NaiveDa
     .bind("Low")
     .execute(db.pool())
     .await?;
+    AsteroidRepository::update_latest_approach_dates_and_count_rows(db.pool()).await?;
     Ok(())
 }
 
@@ -121,67 +125,101 @@ async fn test_asteroids_endpoint_tolerates_empty_filter_fields() -> Result<()> {
     Ok(())
 }
 
-/// Full pagination walk over HTTP: page size 1 via `min_torino_scale`
-/// untouched, 3 seeded asteroids, follow `next_cursor` until it's `None`
-/// and confirm every asteroid was seen exactly once.
-#[tokio::test]
-async fn test_asteroids_endpoint_paginates_via_next_cursor() -> Result<()> {
-    let db = TestDatabase::new().await?;
-    db.run_migrations().await?;
+/// More rows than one catalog page holds, so every walk follows a cursor.
+const PAGINATION_ASTEROID_COUNT: i32 = 60;
+/// Consecutive asteroids sharing one sort value. A group straddles the page
+/// boundary in both directions, so the `id` tie-breaker is exercised.
+const PAGINATION_TIE_GROUP_SIZE: i32 = 3;
+/// Fewer non-null values than one page: page 1 ends inside the `NULL` tail.
+const TORINO_VALUE_COUNT: i32 = 45;
+/// More non-null values than one page: page 2 must still reach the `NULL` tail.
+const PALERMO_AND_APPROACH_VALUE_COUNT: i32 = 55;
 
-    let mut seeded_ids = Vec::new();
-    for i in 0..3 {
-        let id = seed_asteroid(&db, &format!("4025010{i}"), &format!("Test{i}")).await?;
-        seed_approach(
-            &db,
-            id,
-            NaiveDate::from_ymd_opt(2026, 2, 1).unwrap() + chrono::Duration::days(i),
+/// Seeds the pagination fixture and returns the sorted asteroid ids.
+async fn seed_asteroids_and_get_sorted_ids(database: &TestDatabase) -> Result<Vec<String>> {
+    let first_approach_date = NaiveDate::from_ymd_opt(2026, 2, 1).unwrap();
+    let mut asteroid_ids = Vec::new();
+    for asteroid_index in 0..PAGINATION_ASTEROID_COUNT {
+        let tie_group_index = asteroid_index / PAGINATION_TIE_GROUP_SIZE;
+        let asteroid_id = seed_asteroid(
+            database,
+            &format!("402501{asteroid_index:02}"),
+            &format!("Test {tie_group_index:02}"),
         )
         .await?;
-        seeded_ids.push(id.to_string());
+        let torino_scale = (asteroid_index < TORINO_VALUE_COUNT).then_some(tie_group_index / 2);
+        let has_palermo_and_approach = asteroid_index < PALERMO_AND_APPROACH_VALUE_COUNT;
+        let palermo_scale =
+            has_palermo_and_approach.then_some(-6.0 + f64::from(tie_group_index) * 0.137);
+        sqlx::query(
+            "UPDATE asteroids SET estimated_diameter_min_km = $2, torino_scale = $3,
+             palermo_scale = $4 WHERE id = $1",
+        )
+        .bind(asteroid_id)
+        .bind(0.1 + f64::from(tie_group_index) * 0.0137)
+        .bind(torino_scale)
+        .bind(palermo_scale)
+        .execute(database.pool())
+        .await?;
+        if has_palermo_and_approach {
+            let approach_date =
+                first_approach_date + chrono::Duration::days(i64::from(tie_group_index));
+            seed_approach(database, asteroid_id, approach_date).await?;
+        }
+        asteroid_ids.push(asteroid_id.to_string());
     }
+    asteroid_ids.sort();
+    Ok(asteroid_ids)
+}
 
-    let app = api_router().with_state(test_app_state(&db));
-
+/// Follows `next_cursor` to the last page and returns the sorted ids seen.
+async fn walk_catalog_pages_and_get_sorted_ids(
+    router: &axum::Router,
+    first_page_uri: &str,
+) -> Result<Vec<String>> {
     let mut seen_ids = Vec::new();
-    let mut cursor: Option<String> = None;
+    let mut page_uri = first_page_uri.to_string();
     loop {
-        let uri = match &cursor {
-            Some(c) => format!("/asteroids?cursor={c}"),
-            None => "/asteroids".to_string(),
-        };
-        let response = app
+        let response = router
             .clone()
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri(uri)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+            .oneshot(Request::builder().uri(&page_uri).body(Body::empty())?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK, "{page_uri}");
 
         let body_bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
         let body: serde_json::Value = serde_json::from_slice(&body_bytes)?;
         for row in body["data"]["data"].as_array().unwrap() {
             seen_ids.push(row["id"].as_str().unwrap().to_string());
         }
+        // A cursor that stops advancing would otherwise loop forever.
+        assert!(
+            seen_ids.len() <= PAGINATION_ASTEROID_COUNT as usize,
+            "{page_uri} repeats rows"
+        );
 
-        cursor = body["data"]["next_cursor"].as_str().map(str::to_string);
-        if cursor.is_none() {
+        let Some(next_cursor) = body["data"]["next_cursor"].as_str() else {
             break;
+        };
+        page_uri = format!("{first_page_uri}&cursor={next_cursor}");
+    }
+    seen_ids.sort();
+    Ok(seen_ids)
+}
+
+#[tokio::test]
+async fn test_asteroids_endpoint_paginates_every_sort_in_both_directions() -> Result<()> {
+    let database = TestDatabase::new().await?;
+    database.run_migrations().await?;
+    let seeded_ids = seed_asteroids_and_get_sorted_ids(&database).await?;
+    let router = api_router().with_state(test_app_state(&database));
+
+    for sort_key in ["approach_activity", "name", "diameter", "torino", "palermo"] {
+        for sort_direction in ["asc", "desc"] {
+            let first_page_uri = format!("/asteroids?sort={sort_key}&sort_dir={sort_direction}");
+            let seen_ids = walk_catalog_pages_and_get_sorted_ids(&router, &first_page_uri).await?;
+            assert_eq!(seen_ids, seeded_ids, "{first_page_uri}");
         }
     }
-
-    seen_ids.sort();
-    let mut expected = seeded_ids.clone();
-    expected.sort();
-    assert_eq!(
-        seen_ids, expected,
-        "every seeded asteroid seen exactly once across pages"
-    );
 
     Ok(())
 }

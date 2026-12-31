@@ -42,4 +42,5 @@ pub mod components;
 pub mod discord;
 pub mod error;
 pub mod service;
+pub mod storage_warning_message;
 pub mod weekly_report_message;

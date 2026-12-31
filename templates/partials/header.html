@@ -3,7 +3,7 @@
     <!-- Brand Identity -->
     <a href="/" class="flex items-center gap-3.5 group">
         <div class="w-11 h-11 shrink-0 rounded-full border border-purple-300/25 shadow-[0_0_24px_rgba(124,58,237,0.45)] overflow-hidden bg-space-950 transition-transform duration-300 group-hover:scale-105">
-            <img src="/img/logo-mark.webp" alt="Rustroid Sentinel Logo" class="w-full h-full object-cover" />
+            <img src="{{ crate::api::templates::build_asset_url("/img/logo-mark.webp") }}" alt="Rustroid Sentinel Logo" class="w-full h-full object-cover" />
         </div>
         <div>
             <div class="font-heading font-extrabold text-base sm:text-lg tracking-[0.07em] leading-none gradient-title-shimmer">

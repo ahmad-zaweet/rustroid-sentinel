@@ -171,12 +171,23 @@ async fn test_asteroids_needing_sentry_check_excludes_non_sentry_objects() -> Re
     seed_asteroid(&db, "20240101", false, None).await?;
     // Sentry object, never checked: candidate.
     let sentry_id = seed_asteroid(&db, "20240102", true, None).await?;
+    // Delisted by NeoWs but still holding a score: candidate, to clear it.
+    let delisted_id = seed_asteroid(&db, "20240103", false, None).await?;
+    sqlx::query("UPDATE asteroids SET torino_scale = 1 WHERE id = $1")
+        .bind(delisted_id)
+        .execute(db.pool())
+        .await?;
 
     let candidates =
         AsteroidRepository::asteroids_needing_sentry_check(db.pool(), chrono::Utc::now()).await?;
 
-    assert_eq!(candidates.len(), 1);
-    assert_eq!(candidates[0], (sentry_id, "20240102".to_string()));
+    assert_eq!(
+        candidates,
+        [
+            (sentry_id, "20240102".to_string()),
+            (delisted_id, "20240103".to_string()),
+        ]
+    );
 
     Ok(())
 }

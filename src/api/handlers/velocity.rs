@@ -1,10 +1,11 @@
 //! Velocity data endpoint handler.
 
-use axum::{Json, extract::Query, extract::State};
+use axum::{Json, extract::Query, extract::State, response::Response};
 use chrono::NaiveDate;
 use serde::Deserialize;
 use tracing::{error, info};
 
+use super::build_uncacheable_database_error_response;
 use crate::api::types::{ApiResponse, TimePeriod, VelocityDataPoint};
 use crate::server::AppState;
 
@@ -26,7 +27,7 @@ pub struct VelocityQuery {
 pub async fn velocity(
     State(state): State<AppState>,
     Query(params): Query<VelocityQuery>,
-) -> Json<ApiResponse<Vec<VelocityDataPoint>>> {
+) -> Result<Json<ApiResponse<Vec<VelocityDataPoint>>>, Response> {
     info!("Velocity data requested with period: {:?}", params.period);
 
     let velocity_data = if let Some(period) = params.period {
@@ -36,9 +37,9 @@ pub async fn velocity(
             .await
         {
             Ok(data) => data,
-            Err(e) => {
-                error!("Failed to fetch velocity data: {}", e);
-                return Json(ApiResponse::error_message(format!("Database error: {}", e)));
+            Err(error) => {
+                error!("Failed to fetch velocity data: {}", error);
+                return Err(build_uncacheable_database_error_response());
             }
         }
     } else if params.start_date.is_some() || params.end_date.is_some() {
@@ -48,9 +49,9 @@ pub async fn velocity(
             .await
         {
             Ok(data) => data,
-            Err(e) => {
-                error!("Failed to fetch velocity data: {}", e);
-                return Json(ApiResponse::error_message(format!("Database error: {}", e)));
+            Err(error) => {
+                error!("Failed to fetch velocity data: {}", error);
+                return Err(build_uncacheable_database_error_response());
             }
         }
     } else {
@@ -61,12 +62,12 @@ pub async fn velocity(
             .await
         {
             Ok(data) => data,
-            Err(e) => {
-                error!("Failed to fetch velocity data: {}", e);
-                return Json(ApiResponse::error_message(format!("Database error: {}", e)));
+            Err(error) => {
+                error!("Failed to fetch velocity data: {}", error);
+                return Err(build_uncacheable_database_error_response());
             }
         }
     };
 
-    Json(ApiResponse::success(velocity_data.as_ref().clone()))
+    Ok(Json(ApiResponse::success(velocity_data.as_ref().clone())))
 }

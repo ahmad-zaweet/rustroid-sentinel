@@ -240,6 +240,35 @@ impl AsteroidRepository {
         Ok(total_stats)
     }
 
+    /// Sets `asteroids.latest_approach_date` from the stored approaches and
+    /// returns how many asteroids changed. Call it after approaches are
+    /// added or deleted.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`sqlx::Error`] if the update fails.
+    pub async fn update_latest_approach_dates_and_count_rows(
+        pool: &PgPool,
+    ) -> Result<u64, sqlx::Error> {
+        let update_result = sqlx::query(
+            r#"
+            UPDATE asteroids AS asteroid
+            SET latest_approach_date = activity.latest_approach_date
+            FROM (
+                SELECT candidate.id, MAX(approach.close_approach_date) AS latest_approach_date
+                FROM asteroids AS candidate
+                LEFT JOIN approaches AS approach ON approach.asteroid_id = candidate.id
+                GROUP BY candidate.id
+            ) AS activity
+            WHERE activity.id = asteroid.id
+              AND asteroid.latest_approach_date IS DISTINCT FROM activity.latest_approach_date
+            "#,
+        )
+        .execute(pool)
+        .await?;
+        Ok(update_result.rows_affected())
+    }
+
     /// Checks if a source file has already been processed by querying the `etl_events` table.
     ///
     /// # Returns
@@ -259,14 +288,15 @@ impl AsteroidRepository {
     /// Records the start of an ETL event for tracking and idempotency.
     ///
     /// This creates a new entry in `etl_events` with 'running' status. If an
-    /// event for the same `source_file` already exists, it is reset to 'running'.
-    pub async fn record_etl_event_start(
+    /// event for the same `source_file` already exists, it is reset to 'running'
+    /// and keeps its id. Returns the id of the stored row.
+    pub async fn record_etl_event_start_and_get_id(
         pool: &PgPool,
         event_id: Uuid,
         source_file: &str,
         started_at: DateTime<Utc>,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
+    ) -> Result<Uuid, sqlx::Error> {
+        sqlx::query_scalar(
             r#"
             INSERT INTO etl_events (id, source_file, started_at, status)
             VALUES ($1, $2, $3, 'running'::text)
@@ -274,15 +304,14 @@ impl AsteroidRepository {
                 started_at = EXCLUDED.started_at,
                 status = 'running'::text,
                 error_message = NULL
+            RETURNING id
             "#,
         )
         .bind(event_id)
         .bind(source_file)
         .bind(started_at)
-        .execute(pool)
-        .await?;
-
-        Ok(())
+        .fetch_one(pool)
+        .await
     }
 
     /// Marks an ETL event as completed with processing statistics.
@@ -526,13 +555,12 @@ impl AsteroidRepository {
     /// Returns `(id, neo_reference_id)` for asteroids the `sentry` CLI
     /// command should (re-)check against the JPL Sentry API.
     ///
-    /// Bounded to `is_sentry_object` rows: NeoWs already tells us, per
-    /// object, whether it currently appears on JPL's Sentry Risk List — that
-    /// flag *is* current-virtual-impactor membership, so there's no reason
-    /// to also sweep the much larger `is_potentially_hazardous` set (PHA
-    /// status doesn't imply VI status, and the vast majority of PHAs will
-    /// never be on Sentry). A row qualifies if it's never been checked, or
-    /// was last checked before `stale_before` (the caller computes this from
+    /// Bounded to rows that are `is_sentry_object` or still hold Sentry
+    /// values. NeoWs's flag is current-virtual-impactor membership, so there's
+    /// no reason to sweep the much larger `is_potentially_hazardous` set. Rows
+    /// with values but no flag were delisted, and a re-check clears them. A
+    /// row qualifies if it's never been checked, or was last checked before
+    /// `stale_before` (the caller computes this from
     /// `JplSentryConfig::stale_days`, or passes `Utc::now()` to force a full
     /// recheck of every candidate).
     pub async fn asteroids_needing_sentry_check(
@@ -542,37 +570,17 @@ impl AsteroidRepository {
         sqlx::query_as(
             r#"
             SELECT id, neo_reference_id FROM asteroids
-            WHERE is_sentry_object
+            WHERE (
+                    is_sentry_object
+                    OR torino_scale IS NOT NULL
+                    OR palermo_scale IS NOT NULL
+                    OR impact_probability IS NOT NULL
+                )
               AND (sentry_checked_at IS NULL OR sentry_checked_at < $1)
             ORDER BY neo_reference_id
             "#,
         )
         .bind(stale_before)
-        .fetch_all(pool)
-        .await
-    }
-
-    /// Returns `(id, neo_reference_id)` for exactly the given asteroid ids
-    /// that are `is_sentry_object`, with no staleness gate — used to scope
-    /// Sentry enrichment to asteroids newly inserted by this pipeline run
-    /// (which have no `sentry_checked_at` yet, so every match is eligible by
-    /// construction).
-    pub async fn sentry_candidates_for_ids(
-        pool: &PgPool,
-        ids: &[Uuid],
-    ) -> Result<Vec<(Uuid, String)>, sqlx::Error> {
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        sqlx::query_as(
-            r#"
-            SELECT id, neo_reference_id FROM asteroids
-            WHERE is_sentry_object AND id = ANY($1::uuid[])
-            ORDER BY neo_reference_id
-            "#,
-        )
-        .bind(ids)
         .fetch_all(pool)
         .await
     }

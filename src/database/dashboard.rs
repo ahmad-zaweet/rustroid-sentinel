@@ -384,8 +384,7 @@ impl DashboardRepository {
                 completed_at,
                 status,
                 asteroids_processed,
-                approaches_processed,
-                error_message
+                approaches_processed
             FROM etl_events
             ORDER BY started_at DESC
             LIMIT 20
@@ -443,8 +442,7 @@ impl DashboardRepository {
                 completed_at,
                 status,
                 asteroids_processed,
-                approaches_processed,
-                error_message
+                approaches_processed
             FROM etl_events
             ORDER BY started_at DESC
             LIMIT $1 OFFSET $2

@@ -37,9 +37,10 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 /// POST /internal/events
 ///
-/// Authenticates via `X-Internal-Token`, publishes each event in the batch to
-/// the shared broadcast channel, and returns 202 regardless of whether any
-/// SSE clients are currently connected.
+/// Authenticates via `X-Internal-Token`, drops the cached dashboard reads,
+/// publishes each event in the batch to the shared broadcast channel, and
+/// returns 202 regardless of whether any SSE clients are currently connected.
+/// An empty batch only drops the cache.
 pub async fn ingest_events(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -54,6 +55,9 @@ pub async fn ingest_events(
         tracing::warn!("Rejected /internal/events request: invalid or missing token");
         return StatusCode::UNAUTHORIZED;
     }
+
+    // Before the send, so a reload that an event triggers reads the new rows.
+    state.dashboard_cache.invalidate_all();
 
     for event in events {
         // Ignore SendError: no receivers just means no SSE clients right now.
